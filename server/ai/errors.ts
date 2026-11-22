@@ -2,6 +2,7 @@ export class AIProviderError extends Error {
   readonly provider: string;
   readonly status?: number;
   readonly retryable: boolean;
+  readonly retryAfterMs?: number;
   readonly cause?: unknown;
 
   constructor(options: {
@@ -9,6 +10,7 @@ export class AIProviderError extends Error {
     message: string;
     status?: number;
     retryable?: boolean;
+    retryAfterMs?: number;
     cause?: unknown;
   }) {
     super(options.message);
@@ -16,6 +18,7 @@ export class AIProviderError extends Error {
     this.provider = options.provider;
     this.status = options.status;
     this.retryable = options.retryable ?? false;
+    this.retryAfterMs = options.retryAfterMs;
     this.cause = options.cause;
   }
 }

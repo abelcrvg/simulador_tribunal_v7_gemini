@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, beforeAll, vi } from "vitest";
 import { appRouter } from "./routers";
+import { invokeLLM } from "./_core/llm";
 import type { TrpcContext } from "./_core/context";
 import type { AuthenticatedUser } from "./_core/auth";
 
@@ -354,5 +355,31 @@ describe("🏛️ Fluxo STF — Integração Completa via tRPC", () => {
     const sessao = await db.getSessionById(sessionId);
     expect(sessao?.status).toBe("concluido");
     expect(sessao?.decisionDetails).toContain("acordao_stf");
+  }, 15000);
+
+  // ----------------------------------------------------------
+  it("9. Cria o plenário completo mesmo se a IA falhar ao gerar personagens", async () => {
+    vi.mocked(invokeLLM).mockImplementationOnce(async () => {
+      throw new Error("IA indisponível");
+    });
+
+    const { ctx } = createSTFContext();
+    const caller = appRouter.createCaller(ctx);
+    const result: any = await caller.session.create({
+      trialId,
+      userRole: "ministro",
+      userName: "Ministro Relator Fallback",
+    });
+
+    const fallbackSessionId = result.id ?? result.sessionId;
+    const db = await import("./db");
+    const participants = await db.getSessionParticipants(fallbackSessionId);
+    const aiParticipants = participants.filter(p => !p.isUser);
+
+    expect(aiParticipants.length).toBeGreaterThan(0);
+    expect(aiParticipants.filter(p => p.role === "ministro")).toHaveLength(10);
+    expect(aiParticipants.some(p => p.role === "promotor")).toBe(true);
+    expect(aiParticipants.some(p => p.role === "advogado_defesa")).toBe(true);
+    expect(aiParticipants.some(p => p.role === "assistente_acusacao")).toBe(true);
   }, 15000);
 });

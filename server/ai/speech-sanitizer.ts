@@ -10,7 +10,7 @@
 
 export const ANTI_META_INSTRUCTION = [
   "NUNCA escreva resumos, status de execução, checkpoints, metadados, 'próximos passos', 'tarefas concluídas', 'ferramentas desabilitadas', 'working directory', 'próximo prompt do usuário' ou qualquer texto fora da fala do personagem.",
-  "Também são proibidos os equivalentes em inglês: 'maximum steps limit reached', 'max steps', 'step limit', 'tool calls disabled', 'next user prompt', 'system status' e 'conversation checkpoint'.",
+  "Também são proibidos 'o limite máximo de etapas para este agente foi atingido', 'limite de etapas', 'resumo do que foi realizado até o momento' e os equivalentes em inglês: 'maximum steps limit reached', 'max steps', 'step limit', 'tool calls disabled', 'next user prompt', 'system status' e 'conversation checkpoint'.",
   "Não mencione IA, agente, sistema, prompt, ferramentas ou instruções recebidas.",
   "Sua resposta deve conter APENAS a fala, em primeira pessoa, como em uma sessão real.",
 ].join(" ");
@@ -46,6 +46,9 @@ const META_BLOCK_PATTERN = new RegExp(
   [
     "<conversation-checkpoint",
     "M[ÁA]XIMOS?\\s+PASSOS?",
+    "O\\s+LIMITE\\s+M[ÁA]XIMO\\s+DE\\s+ETAPAS",
+    "LIMITE\\s+(?:M[ÁA]XIMO\\s+)?DE\\s+ETAPAS",
+    "ETAPAS?\\s+(?:FORAM\\s+|FOI\\s+)?ATINGID[OA]S?",
     "FERRAMENTAS\\s+DESABILITADAS",
     "FERRAMENTAS\\s+DESATIVADAS",
     "TOOLS?\\s+DISABLED",
@@ -61,6 +64,8 @@ const META_BLOCK_PATTERN = new RegExp(
     "PR[ÓO]XIMA\\s+ENTRADA\\s+DO\\s+USU[ÁA]RIO",
     "PR[ÓO]XIMA\\s+A[ÇC][ÃA]O\\s+DO\\s+USU[ÁA]RIO",
     "RESUMO\\s+DO\\s+TRABALHO\\s+REALIZADO",
+    "RESUMO\\s+DO\\s+QUE\\s+FOI\\s+REALIZADO",
+    "RESUMO\\s+DO\\s+QUE\\s+FOI\\s+FEITO",
     "TAREFAS\\s+N[ÃA]O\\s+CONCLU[ÍI]DAS",
     "RECOMENDA[ÇC][ÕO]ES\\s+PARA",
     "STATUS\\s+DO\\s+SISTEMA",
@@ -155,6 +160,9 @@ export function sanitizeAIResponse(
   if (metaMatch) {
     console.log("[AVISO] IA gerou metadados de agente; removendo bloco técnico.");
     content = content.slice(0, metaMatch.index).trim();
+    // Se o marcador começa no início da frase, sobra lixo como "O". Nesse
+    // caso não há fala aproveitável: devolve uma fala neutra em vez de salvar.
+    if (content.length > 0 && content.length < 10) content = "";
   }
 
   // Remove linhas soltas que ainda cheiraram a status/ferramentas.

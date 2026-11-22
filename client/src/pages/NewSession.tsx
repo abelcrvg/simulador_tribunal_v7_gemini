@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -6,6 +6,9 @@ import { Scale, Loader2, ArrowLeft } from "lucide-react";
 import { APP_TITLE, getLoginUrl } from "@/const";
 import { Link, useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
+import { useDraftState } from "@/hooks/useDraftState";
+import { sessionStorageSafe, writeDraft } from "@/lib/draft";
+import { displayText, publicNarrative } from "@/lib/trial";
 import { Streamdown } from "streamdown";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
@@ -19,6 +22,20 @@ import {
 } from "@/components/ui/select";
 
 type Role = "juiz" | "advogado_defesa" | "promotor" | "testemunha" | "perito" | "jurado" | "reu" | "vitima" | "assistente_acusacao" | "defensor_publico" | "ministro";
+type Step = "area" | "generating" | "role" | "creating";
+type Difficulty = "facil" | "medio" | "dificil";
+
+type NewSessionDraft = {
+  step: Step;
+  selectedArea: string;
+  selectedDifficulty: Difficulty;
+  selectedRole: Role;
+  userName: string;
+  generatedTrial: any;
+  trialIdFromUrl: string | null;
+};
+
+const NEW_SESSION_DRAFT_KEY = "tribunal:new-session:draft:v1";
 
 const roles: { value: Role; label: string; description: string }[] = [
   { value: "ministro", label: "🏛️ Ministro do STF", description: "Debata no Plenário da Suprema Corte: intervenha com apartes, peça vista e profira seu voto constitucional" },
@@ -79,67 +96,142 @@ const areas = [
 export default function NewSession() {
   const { user, isAuthenticated, loading: authLoading } = useAuth();
   const [, navigate] = useLocation();
-  const [step, setStep] = useState<"area" | "generating" | "role" | "creating">("area");
-  const [selectedArea, setSelectedArea] = useState<string>("aleatorio");
-  const [selectedDifficulty, setSelectedDifficulty] = useState<"facil" | "medio" | "dificil">("medio");
-  const [selectedRole, setSelectedRole] = useState<Role>("juiz");
-  const [generatedTrial, setGeneratedTrial] = useState<any>(null);
-  // Nome com o qual a IA deve tratar o usuário. Já vem preenchido com o nome da conta
-  // quando ele é real (o session.create também o persiste no perfil).
-  const [userName, setUserName] = useState<string>(() => {
-    const raw = user?.name?.trim();
-    return raw && raw !== "Usuário Local" && raw !== "local-dev-user" ? raw : "";
-  });
 
   // Verificar se há trialId na URL (vindo de caso personalizado)
   const urlParams = new URLSearchParams(window.location.search);
-  const trialIdFromUrl = urlParams.get('trialId');
+  const trialIdFromUrl = urlParams.get("trialId");
+
+  const initialDraft: NewSessionDraft = {
+    step: "area",
+    selectedArea: "aleatorio",
+    selectedDifficulty: "medio",
+    selectedRole: "juiz",
+    userName: "",
+    generatedTrial: null,
+    trialIdFromUrl,
+  };
+
+  const [draft, setDraft, clearDraft] = useDraftState<NewSessionDraft>(
+    NEW_SESSION_DRAFT_KEY,
+    initialDraft,
+    {
+      revive: current => {
+        const sameSource = current.trialIdFromUrl === trialIdFromUrl;
+        let generatedTrial = sameSource ? current.generatedTrial : null;
+        let step = sameSource ? current.step : "area";
+
+        // Um passo de carregamento não pode ser restaurado: a mutation não
+        // sobrevive ao reload e o usuário ficaria preso num spinner.
+        if (step === "generating" || step === "creating") {
+          step = generatedTrial ? "role" : "area";
+        }
+        if (step === "role" && !generatedTrial) step = "area";
+
+        return { ...current, trialIdFromUrl, generatedTrial, step };
+      },
+    },
+  );
+
+  const { step, selectedArea, selectedDifficulty, selectedRole, generatedTrial, userName } = draft;
+
+  // Referência atual para gravar o rascunho no mesmo tick da mutation: se a
+  // renderização do caso falhar, o efeito do hook não chega a rodar.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  // Mantemos os nomes das funções para não espalhar setDraft pelo JSX.
+  const setStep = (value: Step) => setDraft(prev => ({ ...prev, step: value }));
+  const setSelectedArea = (value: string) => setDraft(prev => ({ ...prev, selectedArea: value }));
+  const setSelectedDifficulty = (value: Difficulty) => setDraft(prev => ({ ...prev, selectedDifficulty: value }));
+  const setSelectedRole = (value: Role) => setDraft(prev => ({ ...prev, selectedRole: value }));
+  const setUserName = (value: string) => setDraft(prev => ({ ...prev, userName: value }));
+
+  const [generationError, setGenerationError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const nameHydratedFromAccount = useRef(false);
+
+  // O auth ainda está carregando no primeiro render; preenche o nome da conta
+  // assim que ele chega, sem sobrescrever o que o usuário já digitou.
+  useEffect(() => {
+    if (nameHydratedFromAccount.current || userName) return;
+    const raw = user?.name?.trim();
+    if (raw && raw !== "Usuário Local" && raw !== "local-dev-user") {
+      nameHydratedFromAccount.current = true;
+      setDraft(prev => ({ ...prev, userName: raw }));
+    }
+  }, [user?.name, userName, setDraft]);
 
   // Se há trialId na URL, buscar o trial e ir direto para escolha de papel
   const trialQuery = trpc.trial.getById.useQuery(
-    { id: parseInt(trialIdFromUrl || '0') },
-    { enabled: !!trialIdFromUrl }
+    { id: parseInt(trialIdFromUrl || "0") },
+    { enabled: !!trialIdFromUrl },
   );
 
   // Quando o trial for carregado, configurar e ir para escolha de papel
   useEffect(() => {
-    if (trialQuery.data && !generatedTrial && trialIdFromUrl) {
-      setGeneratedTrial(trialQuery.data);
-      setStep('role');
+    const trial = trialQuery.data;
+    if (!trialIdFromUrl || !trial) return;
+
+    setDraft(prev => {
+      if (prev.generatedTrial?.id === trial.id && prev.step === "role") return prev;
+      return { ...prev, generatedTrial: trial, step: "role", trialIdFromUrl };
+    });
+    setGenerationError(null);
+  }, [trialQuery.data, trialIdFromUrl, setDraft]);
+
+  useEffect(() => {
+    if (trialQuery.error) {
+      setGenerationError(
+        "Não foi possível carregar o caso personalizado. Seus dados foram mantidos — tente novamente ou gere outro caso.",
+      );
     }
-  }, [trialQuery.data, generatedTrial, trialIdFromUrl]);
+  }, [trialQuery.error]);
 
   const generateMutation = trpc.trial.generate.useMutation({
-    onSuccess: (data) => {
-      setGeneratedTrial(data);
-      if (data.area === "stf_constitucional") {
-        setSelectedRole("ministro");
-      }
-      setStep("role");
+    onSuccess: data => {
+      const nextDraft: NewSessionDraft = {
+        ...draftRef.current,
+        generatedTrial: data,
+        step: "role",
+        trialIdFromUrl: null,
+        selectedRole:
+          data.area === "stf_constitucional" ? "ministro" : draftRef.current.selectedRole,
+      };
+      // Grava antes do render: se exibir o caso quebrar por algum motivo, o
+      // rascunho já está salvo e um reload não volta ao formulário vazio.
+      writeDraft(sessionStorageSafe(), NEW_SESSION_DRAFT_KEY, nextDraft);
+      setDraft(nextDraft);
+      setGenerationError(null);
+      setSessionError(null);
     },
     onError: (error) => {
       console.error("Erro ao gerar caso:", error);
-      alert("Erro ao gerar caso. Tente novamente.");
+      setGenerationError(error.message || "Erro ao gerar caso. Tente novamente.");
+      // Volta ao formulário, mas nome/área/dificuldade continuam no rascunho.
       setStep("area");
     },
   });
 
   const createSessionMutation = trpc.session.create.useMutation({
     onSuccess: (data) => {
+      clearDraft();
+      setSessionError(null);
       navigate(`/julgamento/${data.id}`);
     },
     onError: (error) => {
       console.error("Erro ao criar sessão:", error);
-      alert("Erro ao criar sessão. Tente novamente.");
+      setSessionError(error.message || "Erro ao criar sessão. Tente novamente.");
       setStep("role");
     },
   });
 
   const handleGenerateCase = () => {
+    setGenerationError(null);
+    setSessionError(null);
     setStep("generating");
-    generateMutation.mutate({ 
+    generateMutation.mutate({
       area: selectedArea === "aleatorio" ? undefined : (selectedArea as any) || undefined,
-      difficulty: selectedDifficulty
+      difficulty: selectedDifficulty,
     });
   };
 
@@ -211,6 +303,20 @@ export default function NewSession() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
+                {generationError && (
+                  <div
+                    role="alert"
+                    aria-live="polite"
+                    className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
+                  >
+                    <p className="font-semibold">Não foi possível gerar o caso.</p>
+                    <p className="mt-1 break-words">{generationError}</p>
+                    <p className="mt-1 text-muted-foreground">
+                      Seus dados foram mantidos. Ajuste se quiser e tente novamente.
+                    </p>
+                  </div>
+                )}
+
                 <div className="space-y-2">
                   <Label htmlFor="userName-area">Seu nome (opcional)</Label>
                   <Input
@@ -310,31 +416,31 @@ export default function NewSession() {
               {/* Case Details */}
               <Card>
                 <CardHeader>
-                  <CardTitle>{generatedTrial.title}</CardTitle>
+                  <CardTitle>{displayText(generatedTrial.title)}</CardTitle>
                   <CardDescription className="uppercase text-xs font-semibold">
-                    {generatedTrial.area}
+                    {displayText(generatedTrial.area)}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div>
                     <h4 className="font-semibold mb-2">Descrição do Caso</h4>
-                    <Streamdown>{generatedTrial.description}</Streamdown>
+                    <Streamdown>{displayText(generatedTrial.description)}</Streamdown>
                   </div>
                   
                   <div>
                     <h4 className="font-semibold mb-2">Fatos</h4>
-                    <Streamdown>{generatedTrial.facts}</Streamdown>
+                    <Streamdown>{publicNarrative(generatedTrial)}</Streamdown>
                   </div>
 
                   <div>
                     <h4 className="font-semibold mb-2">Fundamentação Legal</h4>
-                    <Streamdown>{generatedTrial.legalBasis}</Streamdown>
+                    <Streamdown>{displayText(generatedTrial.legalBasis)}</Streamdown>
                   </div>
 
-                  {generatedTrial.jurisprudence && (
+                  {displayText(generatedTrial.jurisprudence) && (
                     <div>
                       <h4 className="font-semibold mb-2">Jurisprudência</h4>
-                      <Streamdown>{generatedTrial.jurisprudence}</Streamdown>
+                      <Streamdown>{displayText(generatedTrial.jurisprudence)}</Streamdown>
                     </div>
                   )}
                 </CardContent>
@@ -349,6 +455,20 @@ export default function NewSession() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-6">
+                  {sessionError && (
+                    <div
+                      role="alert"
+                      aria-live="polite"
+                      className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
+                    >
+                      <p className="font-semibold">Não foi possível iniciar o julgamento.</p>
+                      <p className="mt-1 break-words">{sessionError}</p>
+                      <p className="mt-1 text-muted-foreground">
+                        O caso gerado e seu nome foram mantidos. Tente novamente.
+                      </p>
+                    </div>
+                  )}
+
                   <div className="space-y-2">
                     <Label htmlFor="userName-role">Nome que a IA usará para te chamar</Label>
                     <Input
@@ -396,8 +516,17 @@ export default function NewSession() {
                     <Button 
                       variant="outline" 
                       onClick={() => {
-                        setStep("area");
-                        setGeneratedTrial(null);
+                        const nextDraft: NewSessionDraft = {
+                          ...draftRef.current,
+                          generatedTrial: null,
+                          step: "area",
+                          trialIdFromUrl: null,
+                        };
+                        writeDraft(sessionStorageSafe(), NEW_SESSION_DRAFT_KEY, nextDraft);
+                        setDraft(nextDraft);
+                        setGenerationError(null);
+                        setSessionError(null);
+                        if (trialIdFromUrl) navigate("/nova-sessao", { replace: true });
                       }}
                       className="flex-1 min-h-[48px]"
                     >

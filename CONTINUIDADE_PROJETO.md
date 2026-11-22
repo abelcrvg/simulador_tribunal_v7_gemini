@@ -11,9 +11,9 @@
 |---|---|
 | **Projeto** | Simulador de Tribunal V7 |
 | **Diretório** | `/home/kali/simulador_tribunal_v7_gemini` |
-| **Stack** | React + TypeScript + tRPC + Vitest + IA (OpenRouter/Gemini/Ollama/OpenAI/Manus) |
+| **Stack** | React + TypeScript + tRPC + Vitest + IA (Groq/Gemini/Cloudflare/OpenRouter/OpenCode/Ollama/OpenAI/Manus) |
 | **BD** | JSON local (`data/tribunal-runtime.json`), semeado a partir de `data/seed.local.json` — sem MySQL, sem migrações |
-| **Provedor IA padrão** | OpenCode (`AI_PROVIDER=auto`/`opencode`), com OpenRouter, Gemini, Ollama, OpenAI e Manus como fallback |
+| **Provedor IA padrão** | `AI_PROVIDER=auto`: Groq → Gemini → Cloudflare → OpenRouter (:free) → OpenCode → Ollama → OpenAI → Manus. Chaves free ficam no `.env` do app |
 | **Auth** | LOCAL_AUTH=true (Termux, sem OAuth externo) |
 
 ---
@@ -42,12 +42,16 @@ server/
   routers_enhancements.ts ← Melhorias (eventos aleatórios, docs visuais)
   routers_voice.ts        ← Sistema de voz
   ai/
-    router.ts             ← AI Router com fallback entre provedores
-    hearing-director.ts   ← Diretor de Audiência (649 linhas)
+    router.ts             ← AI Router com fallback + cooldown por 429
+    cooldown.ts           ← Estado volátil de cooldown dos provedores
+    unified-hearing.ts    ← Decisão do Diretor + fala em UMA chamada
+    hearing-director.ts   ← Diretor de Audiência
     types.ts              ← Tipos compartilhados de IA
     providers/
-      openrouter.ts       ← Provedor OpenRouter
-      openrouter.test.ts  ← 9 testes do OpenRouter
+      groq.ts             ← Provedor Groq (free, 1000 req/dia)
+      cloudflare.ts       ← Provedor Cloudflare Workers AI (10k Neurons/dia)
+      openrouter.ts       ← Provedor OpenRouter (13 modelos :free em lotes)
+      opencode.ts         ← Agregador local (sem chave obrigatória)
       gemini.ts           ← Provedor Gemini
       ollama.ts           ← Provedor Ollama Cloud
   _core/
@@ -101,19 +105,21 @@ data/
 
 ---
 
-## 🧪 Estado dos Testes e TypeScript (Última Execução — 2026-11-20)
+## 🧪 Estado dos Testes e TypeScript (Última Execução — 2026-11-22)
 
 ```bash
 # TypeScript Check:
 npm run check -> Exit code 0 (0 errors)
 
-# Vitest Suite (após conhecimento privado fragmentado):
-Test Files  19 passed (19)
-     Tests  120 passed (120)
-  Duration  ~4s
+# Vitest Suite (após free tiers independentes + unificação Diretor/fala):
+Test Files  27 passed (27)
+     Tests  166 passed (166)
+  Duration  ~24s
 ```
 
 > ℹ️ `openrouter.test.ts`: **13/13 passando** (cadeia em lotes, reasoning, retentativas, ordem de fallback e short-circuit de cota diária).
+> ℹ️ `groq.test.ts` (**6/6**), `cloudflare.test.ts` (**6/6**), `cooldown.test.ts` (**4/4**) e `router.free-providers.test.ts` (**4/4**) cobrem os novos free tiers, o retry de `response_format`, o `retry-after`, a ordem da cadeia e o cooldown por 429.
+> ℹ️ `unified-hearing.test.ts` (**8/8**) e `unified_hearing_integration.test.ts` (**2/2**) cobrem o parser estrito, o fallback e a economia real: **1 chamada** no caminho unificado contra **3** quando o modelo devolve JSON sem `speech` (1 tentativa + Diretor + fala).
 > ℹ️ `stf_integration.test.ts`: **8/8 passando** — 10 ministros IA + usuário, cargos, PGR/AGU e proclamação com maioria. Mocks de provas/documentos/cronologia/audiências corrigidos para as chaves reais (`evidences`, `documents`, `timeline`, `hearings`) e o do Diretor passou a só capturar o prompt da decisão, evitando que JSON aparecesse como fala.
 > ℹ️ `tribunal_integration.test.ts`: **5/5 passando** — fluxo completo de 1ª instância: `trial.generate` → `session.create` (juiz) → participantes → `message.send` → `message.continuar` → histórico → `session.generateFinalDecision` com status `sentenciado`.
 > ℹ️ `opencode.test.ts`: **7/7 passando** — descoberta de modelo gratuito, agente dedicado, rotação em falha, intercalação Nvidia/`opencode`, rejeição de fala com outro alfabeto e extração de JSON. Validação real: `OK` via `nvidia/google/gemma-4-31b-it`.
@@ -130,8 +136,22 @@ Test Files  19 passed (19)
 ## 🔧 Variáveis de Ambiente Necessárias (`.env`)
 
 ```env
-# PRINCIPAL (sem chave: reutiliza o background service do OpenCode):
-AI_PROVIDER=opencode
+# Ordem padrão (auto): free tiers com chave primeiro:
+AI_PROVIDER=auto
+
+# Provedores GRATUITOS independentes, lidos diretamente pelo app:
+GROQ_API_KEY=...                       # console.groq.com — 1000 req/dia free
+# GROQ_MODELS=qwen/qwen3.8-27b,openai/gpt-oss-20b,openai/gpt-oss-120b
+GEMINI_API_KEY=...                     # AI Studio
+CLOUDFLARE_ACCOUNT_ID=...              # Workers AI — 10k Neurons/dia free
+CLOUDFLARE_API_TOKEN=...
+# CLOUDFLARE_MODEL=@cf/openai/gpt-oss-20b
+
+# OpenRouter (free): 13 modelos :free em lotes de 3; 50 req/dia sem créditos
+OPENROUTER_API_KEY=sk-or-v1-...
+OPENROUTER_MODEL=nvidia/nemotron-3.5-lightning:free
+
+# Agregador local (sem chave obrigatória; atrás dos free tiers com chave):
 OPENCODE_ENABLED=true
 # OPENCODE_BASE_URL=http://127.0.0.1:4096
 # OPENCODE_SERVER_PASSWORD=        # só para `opencode serve` manual
@@ -140,12 +160,7 @@ OPENCODE_AGENT=tribunal-speaker
 # Criação de caso: complementos com concorrência limitada (padrão 2)
 TRIAL_SECONDARY_CONCURRENCY=2
 
-# SEGUNDO (esgota os 13 modelos :free em lotes de 3):
-OPENROUTER_API_KEY=sk-or-v1-...        # Gratuito em openrouter.ai
-OPENROUTER_MODEL=nvidia/nemotron-3.5-lightning:free
-
-# Último recurso (só se OpenCode e TODAS as IAs gratuitas do OpenRouter falharem):
-GEMINI_API_KEY=...
+# Últimos recursos (pagos/legado):
 OPENAI_API_KEY=...
 
 # Sistema:
@@ -181,6 +196,10 @@ JWT_SECRET=...
 | 2026-11-20 (validação funcional) | OpenCode (Big Pickle) | Antes do push, os fluxos reais foram exercitados via `appRouter.createCaller` com IA mockada: **5/5** no novo `tribunal_integration.test.ts` (1ª instância completa, inclusive sentença) e **8/8** no `stf_integration.test.ts` (plenário, falas, maioria e acórdão). Os mocks do STF foram ajustados para as chaves reais retornadas pelo backend e para não confundir o prompt de fala com o do Diretor de Audiência. Suíte final: **95/95 testes**, `npm run check` limpo, `data/tribunal-local.json` intacto. |
 | 2026-11-20 (realismo e tempo real) | OpenCode (Big Pickle) | **Realismo sem rigidez**: o Diretor de Audiência passou a aceitar `aparte`, `repreensao` e `revelacao` — personagens podem falar fora da vez, quem conduz pode chamar à ordem (não automaticamente) e fatos concretos podem desviar a atenção; prompt e enum do json_schema atualizados. **STF estruturado**: votos com cargo/tese/vista/divergência extraídos da fala e persistidos, apuração mesclada com os votos salvos e acórdão com `teseVencedora` e votação nominal na UI. **Sentença estruturada**: `relatorio`, `fundamentacao`, `dispositivo` e `dosimetria` no prompt/schema e em `FinalDecisionView`. **Provas**: origem, data de coleta e custódia geradas/persistidas; nova mutation `evidence.confrontar`, confronto exibido nos autos, no prompt da sentença e no contexto do Diretor. **Tempo real**: `getIO()` e `join-session`/`leave-session` validados em `_core/socket.ts`, `broadcastSessionMessage` em `_core/message-events.ts`, `createBroadcastMessage` no router principal e no de voz; `Trial.tsx` escuta `new-message` via Socket.IO e atualiza o cache tRPC, eliminando os `setTimeout` de refetch. **Higiene**: semente versionada em `data/seed.local.json`, banco ativo em `data/tribunal-runtime.json` (migração única do legado), script `npm run db:seed`, `.env.example` sem MySQL, `.gitignore` ajustado e 11 evals de persona. Multiplayer não foi alterado. **114/114 testes**, `npm run check` limpo. |
 | 2026-11-20 (conhecimento privado) | OpenCode (Big Pickle) | **Verdade como conhecimento vivido, não como prova lacrada**: a IA de criação passou a gerar `facts.knownFacts` com fragmentos por `role`/`person`, `facts`, `interest` e `fear`, derivados de `objectiveTruth`, que continua existindo apenas no servidor como semente. Novo módulo `server/ai/knowledge.ts` distribui ao personagem apenas a narrativa pública da denúncia + o fragmento de quem viveu o fato e reforça a regra de que saber não obriga confessar. Juiz e Diretor de Audiência passaram a ser explicitamente cegos à verdade objetiva: o Diretor usa só `publicNarrative`, provas, autos e o que foi debatido; a sentença trata o que não foi demonstrado como não provado. `trial.getById` e `publicTrials` removem `objectiveTruth` e `knownFacts` da resposta; mocks foram atualizados e novos testes cobrem vazamento, fragmentos e casos legados. **120/120 testes**, `npm run check` limpo. |
+| 2026-11-21 (etapas do agente) | OpenCode (Big Pickle) | Uma fala do PGR apareceu com `O limite máximo de etapas para este agente foi atingido.` e um resumo do agente. Causa: `steps: 1` em `.opencode/agents/tribunal-speaker.md` cortava modelos com raciocínio antes da resposta final. Limite elevado para **8** (permissões continuam deny-all) e instrução reforçada para responder já na primeira etapa. O sanitizador agora reconhece as frases em português (`O limite máximo de etapas...`, `Resumo do que foi realizado até o momento`, `limite de etapas`, `etapas atingidas`) e devolve fala neutra quando só sobra metadado. `opencode reload` executado; chamada real validada com `groq/qwen/qwen3.8-27b` (pool `opencode/*` esgotado) sem metadado na fala. **136/136 testes**, `npm run check` limpo. |
+| 2026-11-21 (render do caso) | OpenCode (Big Pickle) | Caso gerado com sucesso podia fazer a página "resetar": `facts` vinha como objeto e o React quebrava ao renderizá-lo direto no `<Streamdown>` antes de o rascunho ser gravado. Novo `client/src/lib/trial.ts` expõe `publicNarrative()` (nunca vaza `objectiveTruth`/`knownFacts`) e `displayText()`; `NewSession.tsx` e `Trial.tsx` passaram a usá-los. O rascunho agora é gravado de forma síncrona no `onSuccess`, antes do render. **133/133 testes**, `npm run check` e build ok. |
+| 2026-11-21 (elenco STF) | OpenCode (Big Pickle) | Sessões STF podiam ficar sem participantes de IA se a chamada que gera personagens falhasse (cota/provider): o `return` dentro do `try` impedia a criação do elenco. A montagem do plenário saiu do `try` e sempre completa 10 ministros fictícios + PGR + advogado da tribuna + AGU; sessões antigas sem elenco se autorreparam em `message.send`/`message.continuar`. Novo teste simula falha da IA na geração de personagens. **134/134 testes**. |
+| 2026-11-22 (IAs gratuitas independentes) | OpenCode (Big Pickle) | Pedido do usuário: somar free tiers com chave própria, na frente da cadeia, para resolver cotas, qualidade, lentidão e instabilidade. Novos providers diretos: **Groq** (`GROQ_API_KEY`, rotação de 3 modelos free, 1000 req/dia, retry sem `response_format` em 400) e **Cloudflare Workers AI** (`CLOUDFLARE_ACCOUNT_ID`/`CLOUDFLARE_API_TOKEN`, 10k Neurons/dia). Ordem em `AI_PROVIDER=auto`: Groq → Gemini → Cloudflare → OpenRouter → OpenCode → Ollama → OpenAI → Manus; `AI_PROVIDER=<id>` coloca o escolhido na frente. Novo `server/ai/cooldown.ts`: HTTP 429 marca o provedor (retry-after, padrão 60s, teto 6h) e o roteador o pula; OpenRouter guarda short-circuit local até o reset de `free-models-per-day`. **Unificação Diretor + fala** em `server/ai/unified-hearing.ts`: `message.continuar` passou de 2 chamadas para 1 no caminho normal, com fallback automático (JSON sem fala, personagem divergente, `silencio` ou sentença final voltam ao fluxo clássico). O prompt unificado reaproveita `buildHearingDirectorPrompt()`, preservando autonomia dos personagens e proteção do usuário. `.env.example`, `AI_PROVIDERS.md` e este arquivo atualizados; nenhuma chave real foi lida, colada no chat ou commitada. |
 
 ---
 
@@ -188,5 +207,5 @@ JWT_SECRET=...
 
 1. Testar na interface web com um caso **novo**: réu/vítima/testemunhas recebendo só o que viveram, juiz decidindo apenas com denúncia/provas/autos, aparte/repreensão/revelação, votação nominal do STF, sentença com dosimetria, confronto de provas e falas sem recarregar.
 2. Observar na prática se os fragmentos privados geram contradições interessantes sem travar a audiência; se necessário, ajustar os exemplos de `interest`/`fear` no prompt de criação de caso.
-3. Opcional: unificar Diretor + fala do personagem em uma única chamada (hoje `message.continuar` ainda faz duas; a abertura do STF já é determinística).
-4. Se o OpenCode ficar indisponível de forma persistente, o usuário pode fornecer chaves individuais das IAs gratuitas; a cadeia OpenRouter e os fallbacks já cobrem esse cenário.
+3. Validar na interface com as chaves reais do usuário (Groq/OpenRouter/Gemini no `.env` local): conferir logs `[AI Router] Usando Groq (free)` e `[continuar] Decisão do Diretor e fala geradas em uma única chamada.`, e medir a queda de chamadas/cota.
+4. Confirmar com o usuário quais textos precisam de garantia explícita no modo gratuito. Atualmente **todos** (falas, sentença/votos, caso, provas, documentos, cronologia e boletins) usam a mesma cadeia de provedores free; não há modo separado.

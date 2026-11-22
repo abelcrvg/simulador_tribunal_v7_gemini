@@ -6,6 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { trpc } from "@/lib/trpc";
+import { useDraftState } from "@/hooks/useDraftState";
 import { FileText, Sparkles, Loader2 } from "lucide-react";
 import { useLocation } from "wouter";
 import { APP_TITLE, getLoginUrl } from "@/const";
@@ -14,21 +15,33 @@ import { toast } from "sonner";
 export default function CreateCustomTrial() {
   const { isAuthenticated } = useAuth();
   const [, setLocation] = useLocation();
-  const [prompt, setPrompt] = useState("");
-  const [isPublic, setIsPublic] = useState(false);
+
+  type CustomTrialDraft = { prompt: string; isPublic: boolean };
+  const [draft, setDraft, clearDraft] = useDraftState<CustomTrialDraft>(
+    "tribunal:create-custom-trial:draft:v1",
+    { prompt: "", isPublic: false },
+  );
+  const { prompt, isPublic } = draft;
+  const setPrompt = (value: string) => setDraft(prev => ({ ...prev, prompt: value }));
+  const setIsPublic = (value: boolean) => setDraft(prev => ({ ...prev, isPublic: value }));
+  const [error, setError] = useState<string | null>(null);
 
   const createMutation = trpc.customTrial.create.useMutation({
-    onSuccess: (data) => {
+    onSuccess: data => {
+      clearDraft();
+      setError(null);
       toast.success("Caso personalizado criado com sucesso!");
       setLocation(`/nova-sessao?trialId=${data.trialId}`);
     },
-    onError: (error) => {
+    onError: error => {
+      setError(error.message || "Não foi possível criar o caso.");
       toast.error(`Erro ao criar caso: ${error.message}`);
     },
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
 
     if (!isAuthenticated) {
       window.location.href = getLoginUrl();
@@ -36,6 +49,7 @@ export default function CreateCustomTrial() {
     }
 
     if (prompt.length < 50) {
+      setError("Por favor, descreva o caso com pelo menos 50 caracteres.");
       toast.error("Por favor, descreva o caso com pelo menos 50 caracteres.");
       return;
     }
@@ -74,6 +88,20 @@ export default function CreateCustomTrial() {
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-6">
+              {error && (
+                <div
+                  role="alert"
+                  aria-live="polite"
+                  className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
+                >
+                  <p className="font-semibold">Não foi possível criar o caso.</p>
+                  <p className="mt-1 break-words">{error}</p>
+                  <p className="mt-1 text-muted-foreground">
+                    Sua descrição foi mantida. Ajuste se quiser e tente novamente.
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-2">
                 <Label htmlFor="prompt">Descrição do Caso</Label>
                 <Textarea

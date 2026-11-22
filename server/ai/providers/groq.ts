@@ -1,0 +1,175 @@
+import { ENV } from "../../_core/env";
+import { AIProviderError, isRetryableStatus } from "../errors";
+import {
+  normalizeMessageForProvider,
+  normalizeResponseFormatForProvider,
+} from "../normalize";
+import type { AIProvider, AIRequest } from "../types";
+import type { InvokeResult } from "../../_core/llm";
+
+const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
+const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_OUTPUT_TOKENS = 8192;
+
+// Free tier atual do Groq (30 RPM / 1.000 RPD / 8k TPM, somados por conta).
+// A ordem privilegia modelos rápidos para falas e deixa o 120b por último.
+export const GROQ_FREE_MODELS = [
+  "qwen/qwen3.8-27b",
+  "openai/gpt-oss-20b",
+  "openai/gpt-oss-120b",
+];
+
+let modelCursor = 0;
+
+function configuredModels(): string[] {
+  const custom = ENV.groqModels
+    .split(",")
+    .map(model => model.trim())
+    .filter(Boolean);
+  return custom.length > 0 ? custom : GROQ_FREE_MODELS;
+}
+
+function retryAfterMsFrom(headers?: Headers): number | undefined {
+  const raw = headers?.get?.("retry-after");
+  if (!raw) return undefined;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds) * 1000;
+  const date = Date.parse(raw);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
+}
+
+function resetAfterMsFrom(headers?: Headers): number | undefined {
+  // Groq devolve algo como "2m59.56s" em x-ratelimit-reset-requests.
+  const raw = headers?.get?.("x-ratelimit-reset-requests");
+  if (!raw) return undefined;
+  const match = raw.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/i);
+  if (!match) return undefined;
+  const hours = Number(match[1] ?? 0);
+  const minutes = Number(match[2] ?? 0);
+  const seconds = Number(match[3] ?? 0);
+  return (hours * 3600 + minutes * 60 + seconds) * 1000;
+}
+
+function errorStatusAndMessage(error: unknown): { status?: number; message: string } {
+  if (error instanceof AIProviderError) {
+    return { status: error.status, message: error.message };
+  }
+  return { message: error instanceof Error ? error.message : String(error) };
+}
+
+function payloadFor(params: AIRequest, model: string, withStructuredOutput: boolean) {
+  const payload: Record<string, unknown> = {
+    model,
+    messages: params.messages.map(normalizeMessageForProvider),
+    max_tokens: Math.min(params.maxTokens ?? params.max_tokens ?? MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
+  };
+
+  if (params.tools?.length) payload.tools = params.tools;
+
+  if (withStructuredOutput) {
+    const responseFormat = normalizeResponseFormatForProvider({
+      responseFormat: params.responseFormat,
+      response_format: params.response_format,
+      outputSchema: params.outputSchema,
+      output_schema: params.output_schema,
+    });
+    if (responseFormat) payload.response_format = responseFormat;
+  }
+
+  return payload;
+}
+
+export const groqProvider: AIProvider = {
+  id: "groq",
+  name: "Groq (free)",
+  capabilities: {
+    chat: true,
+    tools: false,
+    jsonObject: true,
+    jsonSchema: true,
+    vision: false,
+  },
+
+  isConfigured: () => Boolean(ENV.groqApiKey.trim()),
+
+  invoke: async (params: AIRequest): Promise<InvokeResult> => {
+    const apiKey = ENV.groqApiKey.trim();
+    if (!apiKey) {
+      throw new AIProviderError({ provider: "groq", message: "GROQ_API_KEY is not configured" });
+    }
+
+    const models = configuredModels();
+    const start = modelCursor % models.length;
+    modelCursor = (start + 1) % models.length;
+
+    let lastError: AIProviderError | undefined;
+
+    for (let attempt = 0; attempt < models.length; attempt++) {
+      const model = models[(start + attempt) % models.length];
+
+      for (const withStructuredOutput of [true, false]) {
+        try {
+          const response = await fetch(GROQ_ENDPOINT, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify(payloadFor(params, model, withStructuredOutput)),
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          });
+
+          if (!response.ok) {
+            const bodyText = await response.text();
+            let message = bodyText;
+            try {
+              const parsed = JSON.parse(bodyText) as { error?: { message?: string } };
+              message = parsed?.error?.message || bodyText;
+            } catch {
+              // Mantém o corpo bruto quando não é JSON.
+            }
+
+            // Alguns modelos free não aceitam json_schema. Nesse caso a mesma
+            // requisição é repetida sem response_format antes de girar o modelo.
+            if (response.status === 400 && withStructuredOutput && /response_format|schema|json_object/i.test(message)) {
+              continue;
+            }
+
+            throw new AIProviderError({
+              provider: "groq",
+              status: response.status,
+              retryable: isRetryableStatus(response.status),
+              retryAfterMs: response.status === 429
+                ? retryAfterMsFrom(response.headers) ?? resetAfterMsFrom(response.headers)
+                : undefined,
+              message: `Groq (${model}) falhou: ${response.status} ${message.slice(0, 400)}`,
+            });
+          }
+
+          const result = (await response.json()) as InvokeResult;
+          console.log(`[AI/Groq] resposta recebida de ${model}`);
+          return result;
+        } catch (error) {
+          if (error instanceof AIProviderError) {
+            lastError = error;
+            if (error.status === 401 || error.status === 403) break;
+            if (error.status === 429 && /per day|daily/i.test(error.message)) break;
+            break; // tenta o próximo modelo
+          }
+          lastError = new AIProviderError({
+            provider: "groq",
+            retryable: true,
+            message: `Groq (${model}) falhou: ${errorStatusAndMessage(error).message}`,
+            cause: error,
+          });
+        }
+      }
+    }
+
+    throw lastError ?? new AIProviderError({
+      provider: "groq",
+      retryable: true,
+      message: "Groq não conseguiu gerar uma resposta com nenhum modelo free.",
+    });
+  },
+};

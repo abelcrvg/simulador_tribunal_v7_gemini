@@ -6,6 +6,7 @@ import { Scale, Loader2, ArrowLeft, Send, Info, FileText, Users, Car, FileStack,
 import { APP_TITLE, getLoginUrl } from "@/const";
 import { Link, useParams, useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
+import { displayText, publicNarrative } from "@/lib/trial";
 import { Streamdown } from "streamdown";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -1300,29 +1301,29 @@ export default function Trial() {
             </DialogTrigger>
             <DialogContent className="w-[95vw] max-w-3xl max-h-[85vh] sm:max-h-[80vh]">
               <DialogHeader>
-                <DialogTitle>{trial.title}</DialogTitle>
+                <DialogTitle>{displayText(trial.title)}</DialogTitle>
                 <DialogDescription className="uppercase text-xs font-semibold">
-                  {trial.area}
+                  {displayText(trial.area)}
                 </DialogDescription>
               </DialogHeader>
               <ScrollArea className="max-h-[60vh] pr-4">
                 <div className="space-y-4">
                   <div>
                     <h4 className="font-semibold mb-2">Descrição do Caso</h4>
-                    <Streamdown>{trial.description}</Streamdown>
+                    <Streamdown>{displayText(trial.description)}</Streamdown>
                   </div>
                   <div>
                     <h4 className="font-semibold mb-2">Fatos</h4>
-                    <Streamdown>{trial.facts}</Streamdown>
+                    <Streamdown>{publicNarrative(trial)}</Streamdown>
                   </div>
                   <div>
                     <h4 className="font-semibold mb-2">Fundamentação Legal</h4>
-                    <Streamdown>{trial.legalBasis}</Streamdown>
+                    <Streamdown>{displayText(trial.legalBasis)}</Streamdown>
                   </div>
-                  {trial.jurisprudence && (
+                  {displayText(trial.jurisprudence) && (
                     <div>
                       <h4 className="font-semibold mb-2">Jurisprudência</h4>
-                      <Streamdown>{trial.jurisprudence}</Streamdown>
+                      <Streamdown>{displayText(trial.jurisprudence)}</Streamdown>
                     </div>
                   )}
                 </div>

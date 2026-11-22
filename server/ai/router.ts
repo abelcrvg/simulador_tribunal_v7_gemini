@@ -1,16 +1,24 @@
 import { AIProviderError } from "./errors";
+import { isProviderCoolingDown, markProviderCooldown } from "./cooldown";
+import { groqProvider } from "./providers/groq";
 import { openCodeProvider } from "./providers/opencode";
 import { manusProvider } from "./providers/manus";
 import { geminiProvider } from "./providers/gemini";
+import { cloudflareProvider } from "./providers/cloudflare";
 import { ollamaProvider } from "./providers/ollama";
 import { openAIProvider } from "./providers/openai";
 import { openRouterProvider } from "./providers/openrouter";
 import type { AIProvider, AIProviderId, AIRequest, AIResponse } from "./types";
 
+// Provedores gratuitos com chave própria vêm primeiro: cada conta tem sua cota
+// independente. OpenCode (sem chave) entra depois, seguido pelos últimos
+// recursos pagos/legados. isConfigured() remove os que não têm credencial.
 const providers: AIProvider[] = [
-  openCodeProvider,
-  openRouterProvider,
+  groqProvider,
   geminiProvider,
+  cloudflareProvider,
+  openRouterProvider,
+  openCodeProvider,
   ollamaProvider,
   openAIProvider,
   manusProvider,
@@ -19,10 +27,12 @@ const providers: AIProvider[] = [
 function preferredProvider(): AIProviderId | "auto" {
   const value = process.env.AI_PROVIDER?.trim().toLowerCase();
   if (
+    value === "groq" ||
+    value === "gemini" ||
+    value === "cloudflare" ||
     value === "opencode" ||
     value === "openrouter" ||
     value === "ollama" ||
-    value === "gemini" ||
     value === "openai" ||
     value === "manus"
   ) {
@@ -31,19 +41,15 @@ function preferredProvider(): AIProviderId | "auto" {
   return "auto";
 }
 
-// Ordem padrão definida pelo usuário: OpenCode primeiro (agrupa várias fontes
-// gratuitas), OpenRouter em seguida (esgota os 13 modelos `:free`) e só depois
-// Gemini/OpenAI/Ollama/Manus como último recurso.
+// Com `auto` mantemos a ordem dos free tiers. Um provedor explicitamente
+// escolhido assume a dianteira; os demais gratuitos continuam logo atrás.
 function orderedProviders(): AIProvider[] {
   const preferred = preferredProvider();
-  if (preferred === "auto" || preferred === "opencode") return providers;
+  if (preferred === "auto") return providers;
 
-  // Um provedor explicitamente escolhido (ex.: AI_PROVIDER=openrouter nos
-  // testes) assume a dianteira; OpenCode volta para o fim da cadeia.
   return [
     ...providers.filter(p => p.id === preferred),
-    ...providers.filter(p => p.id !== preferred && p.id !== "opencode"),
-    ...providers.filter(p => p.id === "opencode"),
+    ...providers.filter(p => p.id !== preferred),
   ];
 }
 
@@ -60,6 +66,11 @@ export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse>
   const errors: string[] = [];
 
   for (const provider of candidates) {
+    if (isProviderCoolingDown(provider.id)) {
+      console.log(`[AI Router] ${provider.name} em cooldown; pulando`);
+      continue;
+    }
+
     const configured = await provider.isConfigured(params);
     if (!configured) continue;
 
@@ -76,15 +87,20 @@ export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse>
         cause: error,
       });
 
+      if (providerError.status === 429) {
+        markProviderCooldown(provider.id, providerError.retryAfterMs);
+      }
+
       errors.push(`${provider.name}: ${providerError.message}`);
       console.error(`[AI Router] ${provider.name} falhou: ${providerError.message}`);
 
-      // Só anuncia o próximo provedor se ele realmente estiver configurado;
-      // caso contrário o log mente ("Fallback para Gemini") e repete
-      // OpenRouter sem explicar por quê.
+      // Só anuncia o próximo provedor se ele realmente estiver configurado e
+      // não estiver em cooldown; caso contrário o log mente sobre o fallback.
       const nextProvider = candidates
         .slice(candidates.indexOf(provider) + 1)
-        .find(candidate => candidate.id !== provider.id);
+        .find(candidate =>
+          candidate.id !== provider.id && !isProviderCoolingDown(candidate.id),
+        );
       if (nextProvider && (await nextProvider.isConfigured(params))) {
         console.log(`[AI Router] Fallback para ${nextProvider.name}`);
       }
@@ -96,6 +112,6 @@ export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse>
   }
 
   throw new Error(
-    "Nenhum provedor de IA está configurado. Inicie o OpenCode (`opencode serve`) ou configure OPENROUTER_API_KEY, OLLAMA_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY ou BUILT_IN_FORGE_API_KEY.",
+    "Nenhum provedor de IA está configurado. Configure GROQ_API_KEY, GEMINI_API_KEY, CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN ou OPENROUTER_API_KEY, ou inicie o OpenCode (`opencode serve`).",
   );
 }

@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { trpc } from "@/lib/trpc";
 import { Loader2, BookOpen } from "lucide-react";
+import { toast } from "sonner";
 import { getLoginUrl } from "@/const";
 
 export default function CampaignPlay() {
@@ -23,19 +25,30 @@ export default function CampaignPlay() {
     { enabled: isAuthenticated && campaignIdNum > 0 }
   );
 
+  const [caseError, setCaseError] = useState<string | null>(null);
+
   const generateCaseMutation = trpc.trial.generate.useMutation({
-    onSuccess: (data) => {
+    onSuccess: data => {
+      setCaseError(null);
       // Criar sessão e redirecionar para o julgamento
       createSessionMutation.mutate({
-        trialId: data.trialId,
+        trialId: data.id ?? data.trialId,
         userRole: "juiz", // Pode ser escolhido pelo usuário depois
       });
+    },
+    onError: error => {
+      setCaseError(error.message || "Não foi possível gerar o caso da campanha.");
+      toast.error(`Erro ao gerar caso: ${error.message}`);
     },
   });
 
   const createSessionMutation = trpc.session.create.useMutation({
-    onSuccess: (data) => {
+    onSuccess: data => {
       setLocation(`/julgamento/${data.id}`);
+    },
+    onError: error => {
+      setCaseError(error.message || "Não foi possível iniciar o julgamento.");
+      toast.error(`Erro ao iniciar julgamento: ${error.message}`);
     },
   });
 
@@ -69,15 +82,7 @@ export default function CampaignPlay() {
   const currentCaseData = storyline.cases?.[caseNum - 1];
 
   const handleStartCase = () => {
-    // Gerar caso baseado na descrição da campanha
-    const casePrompt = `${campaign.title} - Caso ${caseNum}: ${currentCaseData?.title}
-    
-${currentCaseData?.description}
-
-Contexto da campanha: ${storyline.mainStory}
-
-Gere um caso jurídico completo baseado nesta descrição.`;
-
+    setCaseError(null);
     generateCaseMutation.mutate({
       area: "penal", // Será determinado pela IA
     });
@@ -131,6 +136,20 @@ Gere um caso jurídico completo baseado nesta descrição.`;
                 <div className="bg-muted p-4 rounded-lg mb-4">
                   <p className="text-sm font-semibold mb-1">Conexão com casos anteriores:</p>
                   <p className="text-sm text-muted-foreground">{currentCaseData.connection}</p>
+                </div>
+              )}
+
+              {caseError && (
+                <div
+                  role="alert"
+                  aria-live="polite"
+                  className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive mb-4"
+                >
+                  <p className="font-semibold">Não foi possível iniciar este caso.</p>
+                  <p className="mt-1 break-words">{caseError}</p>
+                  <p className="mt-1 text-muted-foreground">
+                    A campanha continua aqui. Tente novamente quando quiser.
+                  </p>
                 </div>
               )}
 

@@ -7,7 +7,15 @@ import type {
   OutputSchema,
 } from "../_core/llm";
 
-export type AIProviderId = "opencode" | "openrouter" | "ollama" | "gemini" | "openai" | "manus";
+export type AIProviderId =
+  | "groq"
+  | "gemini"
+  | "cloudflare"
+  | "openrouter"
+  | "opencode"
+  | "ollama"
+  | "openai"
+  | "manus";
 
 export type AIRequest = InvokeParams;
 export type AIResponse = InvokeResult;

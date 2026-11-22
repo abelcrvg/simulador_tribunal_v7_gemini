@@ -1,0 +1,30 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Providers gratuitos usados pelo agente de fala do simulador.
+  // Nenhuma chave fica neste arquivo: cada provider lê a sua de uma variável
+  // de ambiente via {env:...}. Defina as variáveis LOCALMENTE:
+  //
+  //   opencode service set env GROQ_API_KEY <sua-key>
+  //   opencode reload        # obrigatório no Android (watcher não funciona)
+  //
+  // Alternativa interativa: `opencode auth login <id> --method key` salva a
+  // credencial no SQLite do OpenCode, fora do repositório. Nesse caso, remova
+  // a linha do provider correspondente deste arquivo para o placeholder vazio
+  // não sobrescrever a chave salva.
+  //
+  // IDs e nomes de variáveis conferidos no catálogo do OpenCode v2.2.5.
+  "providers": {
+    "groq": { "settings": { "apiKey": "{env:GROQ_API_KEY}" } },
+    "nvidia": { "settings": { "apiKey": "{env:NVIDIA_API_KEY}" } },
+    "cerebras": { "settings": { "apiKey": "{env:CEREBRAS_API_KEY}" } },
+    "google": { "settings": { "apiKey": "{env:GEMINI_API_KEY}" } },
+    "mistral": { "settings": { "apiKey": "{env:MISTRAL_API_KEY}" } },
+    "togetherai": { "settings": { "apiKey": "{env:TOGETHER_API_KEY}" } },
+    "fireworks-ai": { "settings": { "apiKey": "{env:FIREWORKS_API_KEY}" } },
+    "huggingface": { "settings": { "apiKey": "{env:HF_TOKEN}" } },
+    "ollama-cloud": { "settings": { "apiKey": "{env:OLLAMA_API_KEY}" } },
+    "sambanova": { "settings": { "apiKey": "{env:SAMBANOVA_API_KEY}" } },
+    "cohere": { "settings": { "apiKey": "{env:COHERE_API_KEY}" } }
+  }
+}

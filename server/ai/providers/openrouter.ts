@@ -90,6 +90,15 @@ const REASONING_MODEL_PATTERN = /nemotron/i;
 // lotes seguintes só gasta requisições e atrasa o fallback para outros provedores.
 const FREE_DAILY_LIMIT_PATTERN = /free-models-per-day|free_daily_limit|openrouter_free_tier_daily/i;
 
+// Depois do primeiro 429 de cota diária, short-circuitamos localmente até o
+// reset para não gastar uma requisição por chamada só para confirmar o óbvio.
+let dailyQuotaUntil = 0;
+
+function nextUtcMidnightMs(): number {
+  const now = new Date();
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+}
+
 function resetTimeFromHeaders(headers?: Headers): string | null {
   const raw = headers?.get?.("X-RateLimit-Reset");
   if (!raw) return null;
@@ -102,6 +111,22 @@ function resetTimeFromHeaders(headers?: Headers): string | null {
   } catch {
     return new Date(timestamp).toISOString();
   }
+}
+
+// Retorna o instante do reset em ms. Um timestamp passado (comum em respostas
+// em cache/mock) não deve gerar short-circuit: a cota já foi renovada.
+function quotaResetMsFromHeaders(headers?: Headers): number {
+  const raw = headers?.get?.("X-RateLimit-Reset");
+  const timestamp = raw ? Number(raw) : NaN;
+  if (Number.isFinite(timestamp)) {
+    return timestamp > Date.now() ? timestamp : 0;
+  }
+  return nextUtcMidnightMs();
+}
+
+/** Permite que testes reapliquem o short-circuit sem depender de módulo novo. */
+export function resetOpenRouterDailyQuota(): void {
+  dailyQuotaUntil = 0;
 }
 
 export const openRouterProvider: AIProvider = {
@@ -118,6 +143,16 @@ export const openRouterProvider: AIProvider = {
   isConfigured: () => Boolean(ENV.openRouterApiKey && ENV.openRouterApiKey.trim().length > 0),
 
   invoke: async (params: AIRequest): Promise<InvokeResult> => {
+    if (Date.now() < dailyQuotaUntil) {
+      throw new AIProviderError({
+        provider: "openrouter",
+        status: 429,
+        retryable: false,
+        retryAfterMs: dailyQuotaUntil - Date.now(),
+        message: "Cota diária de modelos gratuitos do OpenRouter esgotada; tentando novamente após o reset.",
+      });
+    }
+
     const apiKey = ENV.openRouterApiKey?.trim();
     if (!apiKey) {
       throw new AIProviderError({
@@ -300,10 +335,12 @@ ${JSON.stringify(schema)}`;
               "Adicione US$ 10 em créditos para elevar o limite a 1000 requisições/dia.",
             ].join(" ");
             console.warn(`[AI/OpenRouter] ${message}`);
+            dailyQuotaUntil = quotaResetMsFromHeaders(response.headers);
             dailyLimitError = new AIProviderError({
               provider: "openrouter",
               status: 429,
               retryable: false,
+              retryAfterMs: dailyQuotaUntil > Date.now() ? dailyQuotaUntil - Date.now() : undefined,
               message,
             });
             break;

@@ -37,6 +37,12 @@ import {
   sanitizeAIResponse,
 } from "./ai/speech-sanitizer";
 import { broadcastSessionMessage } from "./_core/message-events";
+import {
+  buildUnifiedHearingPrompt,
+  parseUnifiedHearingResponse,
+  UNIFIED_HEARING_RESPONSE_FORMAT,
+  type UnifiedHearingResult,
+} from "./ai/unified-hearing";
 
 async function createBroadcastMessage(message: any) {
   const id = await db.createMessage(message);
@@ -464,6 +470,19 @@ FORMATO DE RESPOSTA (JSON):
   ]
 }`;
 
+    const allowedRoles = new Set(["ministro", "promotor", "advogado_defesa", "assistente_acusacao"]);
+    const userLowerCase = (userParticipantName || "").trim().toLowerCase();
+    const toParticipant = (p: any) => ({
+      sessionId,
+      role: p.role,
+      name: String(p.name || "").trim(),
+      description: String(p.description || "").trim(),
+      personality: String(p.personality || "").trim(),
+      isUser: false,
+    });
+
+    let participantsList: any[] = [];
+
     try {
       const response = await invokeLLM({
         messages: [
@@ -501,81 +520,72 @@ FORMATO DE RESPOSTA (JSON):
       });
 
       const content = response.choices[0].message.content;
-      if (typeof content !== 'string') return;
-      const participantsData = JSON.parse(content);
-
-      const allowedRoles = new Set(["ministro", "promotor", "advogado_defesa", "assistente_acusacao"]);
-      const userLowerCase = (userParticipantName || "").trim().toLowerCase();
-      const generated: any[] = Array.isArray(participantsData.participants)
-        ? participantsData.participants.filter((p: any) =>
-            p &&
-            allowedRoles.has(p.role) &&
-            String(p.name || "").trim().toLowerCase() !== userLowerCase
-          )
-        : [];
-
-      const toParticipant = (p: any) => ({
-        sessionId,
-        role: p.role,
-        name: String(p.name || "").trim(),
-        description: String(p.description || "").trim(),
-        personality: String(p.personality || "").trim(),
-        isUser: false,
-      });
-
-      const participantsList: any[] = generated.map(toParticipant);
-
-      // A IA nem sempre devolve a quantidade pedida. Completar com nomes
-      // fictícios fixos para garantir as 10 cadeiras de IA (11 com o usuário).
-      let ministers = participantsList.filter(p => p.role === "ministro");
-      const usedNames = new Set(participantsList.map(p => p.name.toLowerCase()));
-      for (const fallback of STF_FALLBACK_MINISTERS) {
-        if (ministers.length >= STF_MINISTERS_IA) break;
-        if (usedNames.has(fallback.name.toLowerCase())) continue;
-        const added = toParticipant({ ...fallback, role: "ministro" });
-        participantsList.push(added);
-        usedNames.add(added.name.toLowerCase());
-        ministers.push(added);
+      if (typeof content === "string") {
+        const participantsData = JSON.parse(content);
+        const generated: any[] = Array.isArray(participantsData.participants)
+          ? participantsData.participants.filter((p: any) =>
+              p &&
+              allowedRoles.has(p.role) &&
+              String(p.name || "").trim().toLowerCase() !== userLowerCase
+            )
+          : [];
+        participantsList = generated.map(toParticipant);
+      } else {
+        console.warn("[INFO STF] IA não devolveu JSON de participantes; usando elenco fixo.");
       }
-      if (ministers.length > STF_MINISTERS_IA) {
-        const excess = ministers
-          .filter(m => !m.description.includes(STF_TAGS.presidente) && !m.description.includes(STF_TAGS["vice-presidente"]))
-          .slice(STF_MINISTERS_IA - 2);
-        for (const extra of excess) {
-          participantsList.splice(participantsList.indexOf(extra), 1);
-        }
-        ministers = participantsList.filter(p => p.role === "ministro");
-      }
-
-      // Exactamente um Presidente, um Vice-Presidente e o restante Vogal.
-      // O papel de Relator pertence ao usuário (ver session.create).
-      const stripTag = (description: string) =>
-        description.replace(/^\[(PRESIDENTE|VICE-PRESIDENTE|RELATOR|VOGAL)\]\s*/i, "");
-      const tagAs = (participant: any, tag: string) => {
-        participant.description = `${tag} ${stripTag(participant.description)}`.trim();
-      };
-      const presidente = findSTFOffice(ministers, "presidente") || ministers[0];
-      const vice = findSTFOffice(ministers, "vice-presidente") || ministers.find(m => m !== presidente);
-      ministers.forEach(m => tagAs(m, STF_TAGS.vogal));
-      if (presidente) tagAs(presidente, STF_TAGS.presidente);
-      if (vice && vice !== presidente) tagAs(vice, STF_TAGS["vice-presidente"]);
-
-      const ensureRole = (role: string, name: string, description: string, personality: string) => {
-        if (!participantsList.some(p => p.role === role)) {
-          participantsList.push(toParticipant({ role, name, description, personality }));
-        }
-      };
-      ensureRole("promotor", "Dr. Henrique Albuquerque", "Procurador-Geral da República (PGR). Atua pelo MPF perante o STF.", "Técnico, objetivo, defesa da ordem jurídica.");
-      ensureRole("advogado_defesa", "Dra. Beatriz Fontoura", "Advogada da Tribuna. Sustentação oral pela parte autora.", "Eloquente e constitucionalista.");
-      ensureRole("assistente_acusacao", "Dr. Fábio Nogueira", "Advogado-Geral da União (AGU). Defesa da norma impugnada.", "Sóbrio, pródigo em precedentes.");
-
-      console.log(`[INFO STF] Criando ${participantsList.length} participantes (${ministers.length} ministros IA + 1 usuário = ${STF_TOTAL_SEATS} cadeiras)`);
-      await db.createMultipleParticipants(participantsList);
-      return;
     } catch (error) {
-      console.error("Erro ao gerar participantes do STF:", error);
-      return;
+      // A IA pode falhar por cota/provider. Isso NÃO pode deixar a sessão sem
+      // participantes: o plenário é completado com nomes fictícios abaixo.
+      console.error("Erro ao gerar participantes do STF; usando elenco fixo:", error);
     }
+
+    // A IA nem sempre devolve a quantidade pedida — ou não responde. Completar
+    // com nomes fictícios fixos para garantir as 10 cadeiras de IA.
+    let ministers = participantsList.filter(p => p.role === "ministro");
+    const usedNames = new Set(participantsList.map(p => p.name.toLowerCase()));
+    for (const fallback of STF_FALLBACK_MINISTERS) {
+      if (ministers.length >= STF_MINISTERS_IA) break;
+      if (usedNames.has(fallback.name.toLowerCase())) continue;
+      const added = toParticipant({ ...fallback, role: "ministro" });
+      participantsList.push(added);
+      usedNames.add(added.name.toLowerCase());
+      ministers.push(added);
+    }
+    if (ministers.length > STF_MINISTERS_IA) {
+      const excess = ministers
+        .filter(m => !m.description.includes(STF_TAGS.presidente) && !m.description.includes(STF_TAGS["vice-presidente"]))
+        .slice(STF_MINISTERS_IA - 2);
+      for (const extra of excess) {
+        participantsList.splice(participantsList.indexOf(extra), 1);
+      }
+      ministers = participantsList.filter(p => p.role === "ministro");
+    }
+
+    // Exatamente um Presidente, um Vice-Presidente e o restante Vogal.
+    // O papel de Relator pertence ao usuário (ver session.create).
+    const stripTag = (description: string) =>
+      description.replace(/^\[(PRESIDENTE|VICE-PRESIDENTE|RELATOR|VOGAL)\]\s*/i, "");
+    const tagAs = (participant: any, tag: string) => {
+      participant.description = `${tag} ${stripTag(participant.description)}`.trim();
+    };
+    const presidente = findSTFOffice(ministers, "presidente") || ministers[0];
+    const vice = findSTFOffice(ministers, "vice-presidente") || ministers.find(m => m !== presidente);
+    ministers.forEach(m => tagAs(m, STF_TAGS.vogal));
+    if (presidente) tagAs(presidente, STF_TAGS.presidente);
+    if (vice && vice !== presidente) tagAs(vice, STF_TAGS["vice-presidente"]);
+
+    const ensureRole = (role: string, name: string, description: string, personality: string) => {
+      if (!participantsList.some(p => p.role === role)) {
+        participantsList.push(toParticipant({ role, name, description, personality }));
+      }
+    };
+    ensureRole("promotor", "Dr. Henrique Albuquerque", "Procurador-Geral da República (PGR). Atua pelo MPF perante o STF.", "Técnico, objetivo, defesa da ordem jurídica.");
+    ensureRole("advogado_defesa", "Dra. Beatriz Fontoura", "Advogada da Tribuna. Sustentação oral pela parte autora.", "Eloquente e constitucionalista.");
+    ensureRole("assistente_acusacao", "Dr. Fábio Nogueira", "Advogado-Geral da União (AGU). Defesa da norma impugnada.", "Sóbrio, pródigo em precedentes.");
+
+    console.log(`[INFO STF] Criando ${participantsList.length} participantes (${ministers.length} ministros IA + 1 usuário = ${STF_TOTAL_SEATS} cadeiras)`);
+    await db.createMultipleParticipants(participantsList);
+    return;
   }
 
   const roles = ["juiz", "advogado_defesa", "promotor", "testemunha", "perito", "jurado"];
@@ -1913,9 +1923,21 @@ Decida AGORA:`;
         // Buscar histórico de mensagens
         const messageHistory = await db.getSessionMessages(input.sessionId);
 
-        // Reutilizar participantes já carregados (sessionParticipants, linha 1705)
-        const participants = sessionParticipants;
-        const aiParticipants = participants.filter(p => !p.isUser);
+        // Reutilizar participantes já carregados (sessionParticipants, linha 1705).
+        // Sessões criadas antes da correção podem não ter elenco: regenera.
+        let participants = sessionParticipants;
+        let aiParticipants = participants.filter(p => !p.isUser);
+        if (aiParticipants.length === 0) {
+          console.warn(`[AVISO] Sessão ${input.sessionId} sem participantes IA; regenerando elenco.`);
+          await generateParticipantsForSession(
+            input.sessionId,
+            session.userRole,
+            trial,
+            userParticipant?.name,
+          );
+          participants = await db.getSessionParticipants(input.sessionId);
+          aiParticipants = participants.filter(p => !p.isUser);
+        }
 
         // Analisar contexto para decidir QUEM deve falar
         const lastMessages = messageHistory.slice(-5); // Últimas 5 mensagens
@@ -2634,7 +2656,7 @@ Responda AGORA:`;
         const trial = await db.getTrialById(session.trialId);
         if (!trial) throw new Error("Caso não encontrado");
 
-        const participants = await db.getSessionParticipants(input.sessionId);
+        let participants = await db.getSessionParticipants(input.sessionId);
 
         // ============================================================
         // DIRETOR DE AUDIÊNCIA
@@ -2645,8 +2667,21 @@ Responda AGORA:`;
         const evidences = await db.getTrialEvidences(session.trialId);
 
         const isSTF = trial?.area === "stf_constitucional" || session.userRole === "ministro" || session.instancia === "terceira";
-        const aiParticipants = participants.filter(p => !p.isUser);
-        const userParticipant = participants.find(p => p.isUser);
+        let aiParticipants = participants.filter(p => !p.isUser);
+        let userParticipant = participants.find(p => p.isUser);
+
+        if (aiParticipants.length === 0) {
+          console.warn(`[AVISO] Sessão ${input.sessionId} sem participantes IA; regenerando elenco.`);
+          await generateParticipantsForSession(
+            input.sessionId,
+            session.userRole,
+            trial,
+            userParticipant?.name,
+          );
+          participants = await db.getSessionParticipants(input.sessionId);
+          aiParticipants = participants.filter(p => !p.isUser);
+          userParticipant = participants.find(p => p.isUser);
+        }
 
         if (aiParticipants.length === 0) {
           throw new Error("Nenhum participante de IA encontrado nesta sessão.");
@@ -2662,72 +2697,127 @@ Responda AGORA:`;
           instancia: session.instancia,
         });
 
-        let directorDecision: HearingDirectorDecision;
-        try {
-          const directorResponse = await invokeLLM({
-            messages: [
-              {
-                role: "system",
-                content: "Você é o diretor de uma audiência judicial brasileira. Decida o próximo acontecimento com base no contexto. Responda estritamente em JSON.",
-              },
-              { role: "user", content: directorPrompt },
-            ],
-            response_format: {
-              type: "json_schema",
-              json_schema: {
-                name: "decisao_diretor",
-                strict: true,
-                schema: {
-                  type: "object",
-                  properties: {
-                    action: {
-                      type: "string",
-                      enum: [
-                        "fala",
-                        "pergunta",
-                        "objecao",
-                        "interrupcao",
-                        "aparte",
-                        "reacao",
-                        "repreensao",
-                        "revelacao",
-                        "passar_palavra",
-                        "silencio",
-                        "encerramento",
-                        "sentenca",
-                      ],
+        // Calculado antes da decisão: quando o julgamento vai ser concluído,
+        // a sentença final exige o prompt próprio e o fluxo clássico (2 chamadas).
+        const shouldConclude = session.status === 'concluido' ||
+                              (realMessages.length > 15 && (
+                               lastMessage.content.toLowerCase().includes('encerrar') ||
+                               lastMessage.content.toLowerCase().includes('concluir') ||
+                               lastMessage.content.toLowerCase().includes('sentenca') ||
+                               lastMessage.content.toLowerCase().includes('sentença') ||
+                               lastMessage.content.toLowerCase().includes('veredicto') ||
+                               lastMessage.content.toLowerCase().includes('decisão final')));
+
+        // UM provedor gratuito responde decisão + fala no mesmo JSON. Se o
+        // modelo não cumprir o contrato, caímos para o fluxo antigo abaixo.
+        let unified: UnifiedHearingResult | null = null;
+        if (!shouldConclude) {
+          try {
+            const unifiedPrompt = buildUnifiedHearingPrompt({
+              directorPrompt,
+              participants: participants
+                .filter(p => typeof p.name === "string" && typeof p.role === "string")
+                .map(p => ({
+                  name: String(p.name),
+                  role: String(p.role),
+                  isUser: Boolean(p.isUser),
+                })),
+              userRole: session.userRole,
+              userName: userParticipant?.name || "Usuário",
+            });
+            const unifiedResponse = await invokeLLM({
+              messages: [
+                {
+                  role: "system",
+                  content: "Você é o diretor de uma audiência judicial brasileira. Decida o próximo acontecimento e escreva a fala do participante escolhido. Responda estritamente em JSON.",
+                },
+                { role: "user", content: unifiedPrompt },
+              ],
+              response_format: UNIFIED_HEARING_RESPONSE_FORMAT,
+            });
+            unified = parseUnifiedHearingResponse(unifiedResponse?.choices?.[0]?.message?.content);
+            if (unified) {
+              console.log("[continuar] Decisão do Diretor e fala geradas em uma única chamada.");
+            }
+          } catch (error) {
+            console.warn("[continuar] Geração unificada falhou; usando Diretor + fala separados:", error);
+          }
+        }
+
+        let directorDecision: HearingDirectorDecision = unified?.decision ?? {
+          action: "fala",
+          speakerRole: null,
+          targetRole: null,
+          content: "Prosseguir com o julgamento.",
+        };
+
+        if (!unified) {
+          try {
+            const directorResponse = await invokeLLM({
+              messages: [
+                {
+                  role: "system",
+                  content: "Você é o diretor de uma audiência judicial brasileira. Decida o próximo acontecimento com base no contexto. Responda estritamente em JSON.",
+                },
+                { role: "user", content: directorPrompt },
+              ],
+              response_format: {
+                type: "json_schema",
+                json_schema: {
+                  name: "decisao_diretor",
+                  strict: true,
+                  schema: {
+                    type: "object",
+                    properties: {
+                      action: {
+                        type: "string",
+                        enum: [
+                          "fala",
+                          "pergunta",
+                          "objecao",
+                          "interrupcao",
+                          "aparte",
+                          "reacao",
+                          "repreensao",
+                          "revelacao",
+                          "passar_palavra",
+                          "silencio",
+                          "encerramento",
+                          "sentenca",
+                        ],
+                      },
+                      speakerRole: { type: "string" },
+                      targetRole: { type: "string" },
+                      content: { type: "string" },
                     },
-                    speakerRole: { type: "string" },
-                    targetRole: { type: "string" },
-                    content: { type: "string" },
+                    required: ["action", "speakerRole", "targetRole", "content"],
+                    additionalProperties: false,
                   },
-                  required: ["action", "speakerRole", "targetRole", "content"],
-                  additionalProperties: false,
                 },
               },
-            },
-          });
+            });
 
-          const directorRaw = directorResponse?.choices?.[0]?.message?.content;
-          const directorContent =
-            typeof directorRaw === "string"
-              ? directorRaw
-              : Array.isArray(directorRaw)
+            const directorRaw = directorResponse?.choices?.[0]?.message?.content;
+            const directorContent =
+              typeof directorRaw === "string"
                 ? directorRaw
-                    .filter((item: any) => item?.type === "text")
-                    .map((item: any) => item?.text ?? "")
-                    .join("\n")
-                : String(directorRaw ?? "");
+                : Array.isArray(directorRaw)
+                  ? directorRaw
+                      .filter((item: any) => item?.type === "text")
+                      .map((item: any) => item?.text ?? "")
+                      .join("\n")
+                  : String(directorRaw ?? "");
 
-          directorDecision = parseHearingDirectorDecision(directorContent);
-        } catch (error) {
-          console.warn("[continuar] Falha ao consultar Diretor de Audiência, usando fallback:", error);
-          directorDecision = {
-            action: "fala",
-            speakerRole: null,
-            targetRole: null,
-            content: "Prosseguir com o julgamento.",
-          };
+            directorDecision = parseHearingDirectorDecision(directorContent);
+          } catch (error) {
+            console.warn("[continuar] Falha ao consultar Diretor de Audiência, usando fallback:", error);
+            directorDecision = {
+              action: "fala",
+              speakerRole: null,
+              targetRole: null,
+              content: "Prosseguir com o julgamento.",
+            };
+          }
         }
 
         console.log(
@@ -2799,6 +2889,20 @@ Responda AGORA:`;
 
         console.log(`[DEBUG continuar] Personagem IA selecionado: ${speakerName} (${nextRole})`);
 
+        // Só reaproveitamos a fala da chamada unificada se ela pertencer ao
+        // participante que o código selecionou. Caso contrário, geramos uma
+        // fala nova para não atribuir a pessoa errada o texto produzido.
+        let unifiedSpeech: string | null = null;
+        if (unified) {
+          const matches = unified.speakerName
+            ? unified.speakerName === speakerName
+            : unified.decision.speakerRole === nextRole;
+          if (matches) {
+            unifiedSpeech = unified.speech;
+          } else {
+            console.warn("[continuar] Fala unificada descartada (personagem divergente); gerando fala separada.");
+          }
+        }
 
         const participantBehaviorContext =
           buildParticipantBehaviorContext(
@@ -2822,16 +2926,6 @@ Responda AGORA:`;
           .filter(m => m.role !== "sistema")
           .map(m => `**${m.role}**: ${m.content}`)
           .join("\n\n");
-
-        // DETECTAR SE O JULGAMENTO DEVE SER CONCLUÍDO
-        const shouldConclude = session.status === 'concluido' || 
-                              (realMessages.length > 15 && (
-                               lastMessage.content.toLowerCase().includes('encerrar') ||
-                               lastMessage.content.toLowerCase().includes('concluir') ||
-                               lastMessage.content.toLowerCase().includes('sentenca') ||
-                               lastMessage.content.toLowerCase().includes('sentença') ||
-                               lastMessage.content.toLowerCase().includes('veredicto') ||
-                               lastMessage.content.toLowerCase().includes('decisão final')));
 
         let aiPrompt = '';
         
@@ -2947,16 +3041,22 @@ Analise o histórico acima e identifique o que deve acontecer agora:
 Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}). Lembre-se: APENAS SUA FALA, NÃO fale por outros personagens:`;
         }
 
-        const aiResponse = await invokeLLM({
-          messages: [
-            { role: "system", content: `Você é um ${nextRole} experiente em um tribunal brasileiro. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}` },
-            { role: "user", content: aiPrompt }
-          ],
-        });
+        let rawAiContent: string;
+        if (unifiedSpeech !== null) {
+          rawAiContent = unifiedSpeech;
+        } else {
+          const aiResponse = await invokeLLM({
+            messages: [
+              { role: "system", content: `Você é um ${nextRole} experiente em um tribunal brasileiro. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}` },
+              { role: "user", content: aiPrompt }
+            ],
+          });
 
-        const rawAiContent = aiResponse.choices[0]?.message?.content;
-        if (typeof rawAiContent !== 'string') {
-          throw new Error("Resposta inválida da IA");
+          const content = aiResponse.choices[0]?.message?.content;
+          if (typeof content !== 'string') {
+            throw new Error("Resposta inválida da IA");
+          }
+          rawAiContent = content;
         }
         const aiContent = sanitizeAIResponse(rawAiContent, session.userRole, userParticipantName);
 

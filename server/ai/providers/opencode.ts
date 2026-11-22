@@ -14,8 +14,9 @@ import type { AIProvider, AIRequest, AIResponse } from "../types";
  * servidor local do OpenCode (`opencode serve` / background service).
  *
  * A API HTTP é experimental. Usamos uma sessão descartável por fala, com o
- * agente `tribunal-speaker` (steps: 1, todas as ferramentas negadas), para que
- * o modelo produza apenas o texto do personagem.
+ * agente `tribunal-speaker` (steps: 8, todas as ferramentas negadas), para que
+ * modelos com raciocínio tenham espaço para a resposta final sem serem cortados
+ * e o modelo produza apenas o texto do personagem.
  */
 
 type OpenCodeConnection = {
@@ -68,6 +69,11 @@ const PREFERRED_FREE_MODELS: OpenCodeModelRef[] = [
 // fala de um personagem e costumam devolver `content` vazio.
 const EXCLUDED_MODEL_PATTERN =
   /guard|safety|voice|transcri|embed|vision|\bvl\b|image|video|reasoning|content-safety|diffusion/i;
+
+// A cota dos modelos gratuitos é global por conta: quando ela acaba, TODOS os
+// `opencode/*` falham com o mesmo 429 dentro da sessão. Tentar os modelos
+// seguintes só atrasa o fallback para os outros provedores da cadeia.
+const FREE_LIMIT_PATTERN = /free usage limit reached|provider\.free-limit|freeusageLimit/i;
 
 let catalogCache: { at: number; models: OpenCodeModelRef[] } | null = null;
 let reachabilityCache: { at: number; ok: boolean } | null = null;
@@ -166,13 +172,35 @@ async function requestJson(
 }
 
 function isFreeModel(model: OpenCodeCatalogModel): boolean {
+  return isUsableModel(model, false);
+}
+
+function isUsableModel(model: OpenCodeCatalogModel, allowPaid: boolean): boolean {
   if (model.enabled === false) return false;
   if (model.type && model.type !== "chat" && model.type !== "decision") return false;
   if (EXCLUDED_MODEL_PATTERN.test(`${model.id} ${model.name ?? ""}`)) return false;
 
   const costs = Array.isArray(model.cost) ? model.cost : [];
   if (costs.length === 0) return true;
+  if (allowPaid) return true;
   return costs.every(cost => Number(cost?.input ?? 0) === 0 && Number(cost?.output ?? 0) === 0);
+}
+
+/** Modelos liberados explicitamente via OPENCODE_EXTRA_MODELS (free tiers com key própria). */
+function extraModelRefs(): Set<string> {
+  return new Set(
+    (ENV.opencodeExtraModels ?? "")
+      .split(",")
+      .map(value => value.trim())
+      .filter(Boolean)
+      .map(value => {
+        const slash = value.indexOf("/");
+        return slash < 0
+          ? { providerID: "opencode", id: value }
+          : { providerID: value.slice(0, slash), id: value.slice(slash + 1) };
+      })
+      .map(ref => `${ref.providerID}/${ref.id}`),
+  );
 }
 
 function sameModel(a: OpenCodeModelRef, b: OpenCodeModelRef): boolean {
@@ -186,7 +214,12 @@ async function availableModels(): Promise<OpenCodeModelRef[]> {
   const conn = await connection();
   const data = await requestJson(conn, "/api/model", { timeoutMs: 12000 });
   const catalog: OpenCodeCatalogModel[] = Array.isArray(data?.data) ? data.data : [];
-  const free = catalog.filter(isFreeModel);
+  const extra = extraModelRefs();
+  const free = catalog.filter(
+    model =>
+      isFreeModel(model) ||
+      (extra.has(`${model.providerID}/${model.id}`) && isUsableModel(model, true)),
+  );
 
   const ordered: OpenCodeModelRef[] = [];
 
@@ -313,6 +346,41 @@ function cleanJson(value: string): string {
   return start !== -1 && end > start ? cleaned.slice(start, end + 1).trim() : cleaned;
 }
 
+/** Erro específico do pool público `opencode/*`; outras providers seguem válidas. */
+class OpenCodeFreeLimitError extends AIProviderError {
+  constructor(retryAfterMs?: number) {
+    const reset = resetTimeFromMs(retryAfterMs);
+    super({
+      provider: "opencode",
+      status: 429,
+      retryable: false,
+      message: `Cota gratuita do OpenCode esgotada${reset ? `; reseta em ${reset} (horário de Brasília)` : ""}`,
+    });
+  }
+}
+
+function freeLimitFromMessages(response: any): { retryAfterMs?: number } | null {
+  const messages: any[] = Array.isArray(response?.data) ? response.data : [];
+  for (const message of messages) {
+    const error = message?.error;
+    if (!error) continue;
+    if (error.type === "provider.free-limit" || FREE_LIMIT_PATTERN.test(String(error.message ?? ""))) {
+      return { retryAfterMs: Number(error.retryAfterMs) };
+    }
+  }
+  return null;
+}
+
+function resetTimeFromMs(retryAfterMs?: number): string | null {
+  if (!Number.isFinite(retryAfterMs) || Number(retryAfterMs) <= 0) return null;
+  const resetAt = new Date(Date.now() + Number(retryAfterMs));
+  try {
+    return resetAt.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+  } catch {
+    return resetAt.toISOString();
+  }
+}
+
 function extractAssistantText(response: any): string {
   const messages: any[] = Array.isArray(response?.data) ? response.data : [];
   const chunks: string[] = [];
@@ -372,6 +440,15 @@ async function generateOnce(
       conn,
       `/api/session/${encodeURIComponent(sessionId)}/message?type=assistant`,
     );
+
+    // O limite gratuito aparece como mensagem de erro na sessão, não como
+    // resposta HTTP falha. Sem esta checagem, todos os modelos da rotação
+    // devolvem `content` vazio e o erro real se perde.
+    const freeLimit = freeLimitFromMessages(messages);
+    if (freeLimit) {
+      throw new OpenCodeFreeLimitError(freeLimit.retryAfterMs);
+    }
+
     const text = extractAssistantText(messages);
     if (!text) {
       throw new AIProviderError({
@@ -431,9 +508,20 @@ export const openCodeProvider: AIProvider = {
     const { prompt, wantsJson } = buildPrompt(params);
     const start = modelCursor++ % models.length;
     let lastError: AIProviderError | null = null;
+    let freeLimitError: OpenCodeFreeLimitError | null = null;
+    let skippedExhausted = false;
 
     for (let offset = 0; offset < Math.min(MAX_MODELS_TO_TRY, models.length); offset++) {
       const model = models[(start + offset) % models.length];
+
+      // O limite é do pool público `opencode/*`, não do OpenCode inteiro.
+      // Providers conectados com key própria (Groq, Nvidia, etc.) continuam
+      // válidos e precisam ser tentados antes de devolver o erro ao roteador.
+      if (freeLimitError && model.providerID === "opencode") {
+        skippedExhausted = true;
+        continue;
+      }
+
       try {
         console.log(`[AI/OpenCode] tentando ${model.providerID}/${model.id}`);
         const raw = await generateOnce(conn, model, prompt);
@@ -465,6 +553,15 @@ export const openCodeProvider: AIProvider = {
           usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
         };
       } catch (error) {
+        if (error instanceof OpenCodeFreeLimitError) {
+          freeLimitError = error;
+          lastError = error;
+          console.warn(
+            `[AI/OpenCode] ${model.providerID}/${model.id} falhou: ${error.message.slice(0, 240)}`,
+          );
+          continue;
+        }
+
         lastError =
           error instanceof AIProviderError
             ? error
@@ -477,9 +574,21 @@ export const openCodeProvider: AIProvider = {
         console.warn(
           `[AI/OpenCode] ${model.providerID}/${model.id} falhou: ${lastError.message.slice(0, 240)}`,
         );
-        reachabilityCache = { at: Date.now(), ok: false };
+        // Só uma falha de transporte/5xx invalida o serviço inteiro. Um modelo
+        // que devolveu texto vazio, por exemplo, não torna o OpenCode
+        // "não configurado" para as próximas tentativas.
+        const transportFailure =
+          !(lastError instanceof AIProviderError) || (lastError.status ?? 0) >= 500;
+        if (transportFailure) reachabilityCache = { at: Date.now(), ok: false };
+        // Erros não-retryable de um provider conectado (401, quota própria,
+        // etc.) são globais para aquele provider: girar não muda o resultado.
+        if (!lastError.retryable) break;
       }
     }
+
+    // Se só restavam modelos do pool esgotado, devolve o erro de cota para o
+    // roteador seguir ao próximo provider da cadeia (OpenRouter, Gemini, ...).
+    if (freeLimitError && lastError === freeLimitError && skippedExhausted) throw freeLimitError;
 
     throw lastError ?? new AIProviderError({
       provider: "opencode",

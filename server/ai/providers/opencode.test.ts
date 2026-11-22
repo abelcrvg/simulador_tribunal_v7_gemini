@@ -9,9 +9,8 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-function modelResponse() {
-  return json({
-    data: [
+function modelResponse(providerIDs?: string[]) {
+  const all = [
       {
         id: "google/gemma-4-31b-it",
         providerID: "nvidia",
@@ -75,19 +74,34 @@ function modelResponse() {
         enabled: true,
         cost: [{ input: 1, output: 2 }],
       },
-    ],
+      {
+        id: "openai/gpt-oss-120b",
+        providerID: "groq",
+        modelID: "openai/gpt-oss-120b",
+        name: "GPT OSS 120B",
+        type: "chat",
+        enabled: true,
+        cost: [{ input: 0.5, output: 0.8 }],
+      },
+  ];
+  return json({
+    data: providerIDs ? all.filter(m => providerIDs.includes(m.providerID)) : all,
   });
 }
 
 type FetchCall = { url: string; init?: RequestInit };
 
-async function loadProvider(fetchImpl: (call: FetchCall) => Promise<Response>) {
+async function loadProvider(
+  fetchImpl: (call: FetchCall) => Promise<Response>,
+  options: { model?: string; extraModels?: string } = {},
+) {
   vi.resetModules();
   vi.stubEnv("OPENCODE_BASE_URL", BASE_URL);
   vi.stubEnv("OPENCODE_SERVER_PASSWORD", "senha-de-teste");
   vi.stubEnv("OPENCODE_ENABLED", "true");
   vi.stubEnv("OPENCODE_AGENT", "tribunal-speaker");
-  vi.stubEnv("OPENCODE_MODEL", "");
+  vi.stubEnv("OPENCODE_MODEL", options.model ?? "");
+  vi.stubEnv("OPENCODE_EXTRA_MODELS", options.extraModels ?? "");
   vi.stubEnv("OPENCODE_PROJECT_DIR", "C:/projeto");
 
   const calls: FetchCall[] = [];
@@ -102,13 +116,16 @@ async function loadProvider(fetchImpl: (call: FetchCall) => Promise<Response>) {
   return { provider: module.openCodeProvider, calls, mockFetch };
 }
 
-function defaultFetch(text = "Fala do personagem", options: { failFirstSession?: boolean } = {}) {
+function defaultFetch(
+  text = "Fala do personagem",
+  options: { failFirstSession?: boolean; modelProviders?: string[] } = {},
+) {
   let sessionCreates = 0;
   return async ({ url, init }: FetchCall): Promise<Response> => {
     const method = init?.method ?? "GET";
 
     if (url.endsWith("/api/info")) return json({ version: "2.3.2", pid: 1 });
-    if (url.endsWith("/api/model")) return modelResponse();
+    if (url.endsWith("/api/model")) return modelResponse(options.modelProviders);
 
     if (url.endsWith("/api/session") && method === "POST") {
       sessionCreates += 1;
@@ -152,6 +169,16 @@ describe("OpenCode provider", () => {
       throw new Error("ECONNREFUSED");
     });
     await expect(provider.isConfigured({ messages: [] })).resolves.toBe(false);
+  });
+
+  it("não desconfigura o serviço quando um modelo devolve texto vazio", async () => {
+    const { provider } = await loadProvider(defaultFetch(""));
+
+    await expect(
+      provider.invoke({ messages: [{ role: "user", content: "Olá" }] }),
+    ).rejects.toMatchObject({ provider: "opencode" });
+
+    await expect(provider.isConfigured({ messages: [] })).resolves.toBe(true);
   });
 
   it("gera a fala usando o agente dedicado e o modelo gratuito", async () => {
@@ -222,6 +249,20 @@ describe("OpenCode provider", () => {
     expect(result.choices[0].message.content).toBe("Fala do personagem");
   });
 
+  it("inclui modelos pagos liberados explicitamente na rotação", async () => {
+    const { provider, calls } = await loadProvider(defaultFetch(), {
+      model: "groq/openai/gpt-oss-120b",
+      extraModels: "groq/openai/gpt-oss-120b",
+    });
+
+    await provider.invoke({ messages: [{ role: "user", content: "Olá" }] });
+
+    const bodies = calls
+      .filter(c => c.url.endsWith("/api/session") && c.init?.method === "POST")
+      .map(c => JSON.parse(String(c.init?.body)));
+    expect(bodies.some(b => b.model.providerID === "groq")).toBe(true);
+  });
+
   it("extrai JSON de blocos Markdown quando a saída estruturada é pedida", async () => {
     const { provider } = await loadProvider(defaultFetch('```json\n{"acao":"fala"}\n```'));
 
@@ -268,5 +309,69 @@ describe("OpenCode provider", () => {
     expect(bodies[0].model.id).toBe("google/gemma-4-31b-it");
     expect(bodies[1].model.id).not.toBe("google/gemma-4-31b-it");
     expect(result.choices[0].message.content).toBe("Fala do personagem");
+  });
+
+  function freeLimitMessage() {
+    return json({
+      data: [
+        {
+          type: "assistant",
+          content: [],
+          finish: "error",
+          error: {
+            type: "provider.free-limit",
+            message: "Free usage limit reached.",
+            status: 429,
+            retryAfterMs: 60000,
+          },
+        },
+      ],
+    });
+  }
+
+  it("pula o pool esgotado e tenta providers conectados com key", async () => {
+    const base = defaultFetch();
+    let currentProvider = "";
+    const { provider, calls } = await loadProvider(async call => {
+      if (call.url.endsWith("/api/session") && call.init?.method === "POST") {
+        currentProvider = JSON.parse(String(call.init.body)).model.providerID;
+      }
+      if (
+        currentProvider === "opencode" &&
+        call.url.includes("/api/session/ses_teste/message")
+      ) {
+        return freeLimitMessage();
+      }
+      return base(call);
+    }, { model: "opencode/tidepool-alpha-free" });
+
+    const result = await provider.invoke({ messages: [{ role: "user", content: "Olá" }] });
+    expect(result.choices[0].message.content).toBe("Fala do personagem");
+
+    const bodies = calls
+      .filter(c => c.url.endsWith("/api/session") && c.init?.method === "POST")
+      .map(c => JSON.parse(String(c.init?.body)));
+    expect(bodies.map(b => b.model.providerID)).toContain("opencode");
+    expect(bodies.map(b => b.model.providerID)).toContain("nvidia");
+    expect(result.model).not.toMatch(/^opencode\//);
+  });
+
+  it("devolve erro não-retryable se só restam modelos do pool esgotado", async () => {
+    const base = defaultFetch("Fala do personagem", { modelProviders: ["opencode"] });
+    const { provider, calls } = await loadProvider(async call => {
+      if (call.url.includes("/api/session/ses_teste/message")) {
+        return freeLimitMessage();
+      }
+      return base(call);
+    });
+
+    await expect(
+      provider.invoke({ messages: [{ role: "user", content: "Olá" }] }),
+    ).rejects.toMatchObject({ provider: "opencode", retryable: false });
+
+    const createCalls = calls.filter(
+      c => c.url.endsWith("/api/session") && c.init?.method === "POST",
+    );
+    expect(createCalls).toHaveLength(1);
   });
 });

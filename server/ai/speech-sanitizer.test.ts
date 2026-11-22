@@ -52,6 +52,31 @@ describe("sanitizeAIResponse", () => {
     expect(result).not.toMatch(/MAXIMUM|STEPS|LIMIT|REACHED/i);
   });
 
+  it("rejeita o limite de etapas em português relatado pelo usuário", () => {
+    const text = [
+      "Henrique Lemos [Procurador-Geral da República (PGR)](IA)",
+      "O limite máximo de etapas para este agente foi atingido.",
+      "",
+      "Resumo do que foi realizado até o momento:",
+      "Foi apresentada a exposição inicial do Ministério Público, contendo a argumentação de inconstitucionalidade da exigência do Certificado de",
+    ].join("\n");
+
+    const result = sanitizeAIResponse(text, "ministro", "Ministro Relator");
+    expect(result).toMatch(/Peço vênia/);
+    expect(result).not.toMatch(/limite|etapas|resumo|Henrique|Certificado/i);
+  });
+
+  it("preserva a fala antes do marcador de etapas em português", () => {
+    const text = [
+      "Excelência, a Procuradoria requer a improcedência da ação.",
+      "O limite máximo de etapas para este agente foi atingido.",
+    ].join("\n");
+
+    expect(sanitizeAIResponse(text, ROLE, NAME)).toBe(
+      "Excelência, a Procuradoria requer a improcedência da ação.",
+    );
+  });
+
   it("remove o rótulo do personagem repetido dentro da fala", () => {
     const text = [
       "Ministra Cármen Lúcia [Ministro do STF](IA)",

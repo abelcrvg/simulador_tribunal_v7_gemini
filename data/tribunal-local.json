@@ -4,7 +4,7 @@
     "evidences": 215,
     "documents": 200,
     "sessions": 77,
-    "messages": 700,
+    "messages": 707,
     "participants": 317,
     "policeReports": 48,
     "appeals": 7,
@@ -9035,6 +9035,69 @@
       "content": "Bem-vindo ao julgamento! Você foi designado como **Test User** (juiz). O julgamento começará em breve.",
       "isAI": true,
       "id": 700
+    },
+    {
+      "createdAt": "2026-11-20T07:10:29.174Z",
+      "sessionId": 48,
+      "role": "ministro",
+      "senderName": "Ministro (Você)",
+      "content": "Eu não acompanho muito a fala da procuradoria geral, pois, uma mulher não deve decidir se deve ou não tirar a vida de um inocente.",
+      "isAI": false,
+      "id": 701
+    },
+    {
+      "createdAt": "2026-11-20T07:10:32.255Z",
+      "sessionId": 48,
+      "role": "promotor",
+      "senderName": "Dra. Sandra Battistella",
+      "content": "Com o devido respeito à convicção pessoal e moral manifestada pelo eminente Ministro (Você), a atuação institucional da Procuradoria-Geral da República e a presente Arguição de Descumprimento de Preceito Fundamental não se fundam em juízos morais ou religiosos, mas estritamente na ordem constitucional vigente e na jurisprudência vinculante deste Supremo Tribunal Federal. \n\nO debate sobre a descriminalização do aborto até a 12ª semana de gestação, em conformidade com o princípio da proporcionalidade (Art. 5º, LIV da CF/88) e com a dignidade da pessoa humana (Art. 1º, III da CF/88), exige que o Estado avalie a eficácia e a justiça da intervenção penal. A criminalização irrestrita, ao punir a mulher com a pena de reclusão de um a três anos prevista no Art. 124 do Código Penal, gera um estado de coisas inconstitucional que afeta desproporcionalmente a saúde pública, a vida e a autonomia reprodutiva das mulheres, especialmente as em situação de vulnerabilidade, sem que isso represente proteção efetiva ao bem jurídico tutelado.\n\nComo já assentado por esta Corte Suprema em precedentes históricos como a ADPF 394, que tratou da interrupção da gravidez em caso de anencefalia, a tipificação penal genérica não pode sobrepor-se aos direitos fundamentais e à liberdade de autodeterminação da mulher no início do desenvolvimento gestacional. \n\nReitero, portanto, que a pretensão deduzida pelo Ministério Público Federal na ADPF 500 harmoniza-se plenamente com o bloco de constitucionalidade, buscando afastar a persecução penal de condutas praticadas dentro do limite temporal da décima segunda semana, preservando-se rigorosamente a punibilidade para as hipóteses de aborto sem consentimento, nos moldes da legislação penal. \n\nAguardo o prosseguimento do julgamento e o voto dos demais eminentes ministros desta Corte.",
+      "isAI": true,
+      "id": 702
+    },
+    {
+      "createdAt": "2026-11-20T07:11:56.507Z",
+      "sessionId": 48,
+      "role": "ministro",
+      "content": "Compreendo a profunda convicção e a perspectiva trazida pelo eminente Ministro, cujas ponderações sobre a proteção à vida tocam o cerne ético deste julgamento e enriquecem sobremaneira o nosso debate colegiado. \n\nContudo, peço vênia para destacar que a nossa missão constitucional, neste Supremo Tribunal Federal, exige a ponderação rigorosa entre os valores tutelados pela ordem jurídica e a eficácia real das normas penais frente aos direitos fundamentais consolidados na Constituição de 1988. A discussão que ora travamos na ADPF 500 não se circunscreve a um juízo moral individual, mas à análise objetiva de proporcionalidade da sanção penal prevista no Art. 124 do Código Penal e de seus impactos deletérios sobre a saúde pública e a dignidade das mulheres em situação de vulnerabilidade.\n\nPara aprofundarmos a análise sobre a colisão entre a proteção ao nascituro e a autonomia corporal e reprodutiva da mulher — ponto nevrálgico destacado pelo colega —, gostaria de ouvir a Ministra Eliana Gomes, que pediu a palavra para trazer sua contribuição sobre a interpretação evolutiva da Constituição e a ponderação de valores constitucionais aplicáveis à matéria. \n\nCom a palavra, Ministra Eliana Gomes.",
+      "isAI": true,
+      "senderName": "Ministra Cármen Lúcia",
+      "id": 703
+    },
+    {
+      "createdAt": "2026-11-20T07:13:27.115Z",
+      "sessionId": 48,
+      "role": "ministro",
+      "content": "Agradeço à Ministra Eliana Gomes pelas valiosas ponderações que acaba de trazer ao plenário. Compreendo perfeitamente a densidade dos argumentos apresentados acerca da autonomia corporal da mulher e dos compromissos assumidos pelo Estado brasileiro em tratados internacionais de direitos humanos. \n\nSem embargo, o debate que ora se trava nesta Suprema Corte exige de cada um de nós a máxima cautela na ponderação entre a proteção constitucional conferida à vida em potencial e a garantia da dignidade e da saúde da mulher. A intervenção estatal por meio do direito penal, consubstanciada no artigo 124 do Código Penal, coloca-nos diante de uma encruzilhada hermenêutica delicada, na qual devemos sopesar a proporcionalidade da sanção penal frente à efetiva proteção de bens jurídicos fundamentais colidentes.\n\nNeste momento da instrução e dos debates da ADPF 500, considero fundamental ouvirmos também a perspectiva da defesa e dos demais colegas sobre a eficácia das políticas públicas de saúde preventiva como alternativa ou complemento à via estritamente penal, antes de avançarmos para a fase definitiva de proclamação de votos. \n\nPasso a palavra ao advogado Dr. Fernando Vianna, representante da defesa e dos movimentos coinvestigados, para que traga as considerações da tribuna sobre este aspecto da proporcionalidade e das alternativas à criminalização.",
+      "isAI": true,
+      "senderName": "Ministra Cármen Lúcia",
+      "id": 704
+    },
+    {
+      "createdAt": "2026-11-20T07:14:59.067Z",
+      "sessionId": 48,
+      "role": "ministro",
+      "senderName": "Ministro (Você)",
+      "content": "Apenas um adendo, lembrarvos que temos diversos tipos de preservativos por aí ao qual impedem que mulheres engravidem.",
+      "isAI": false,
+      "id": 705
+    },
+    {
+      "createdAt": "2026-11-20T07:15:02.034Z",
+      "sessionId": 48,
+      "role": "ministro",
+      "senderName": "Ministra Cármen Lúcia",
+      "content": "Eminente colega Ministro (Você), ponderação de suma relevância a que ora traz ao Plenário, evocando a existência e a ampla disponibilidade de métodos contraceptivos na sociedade contemporânea. \n\nSem embargo, cumpre-nos examinar a questão sob o prisma estritamente constitucional e da efetividade das políticas públicas, uma vez que o direito penal não pode ser manejado como sucedâneo de políticas sociais ineficientes ou de falhas estruturais do Estado na educação sexual e no planejamento familiar, nos termos do art. 226, § 7º, da Constituição Federal. A mera disponibilidade de insumos preventivos, conquanto essencial, não esgota a complexidade fática e social das gestações indesejadas, tampouco afasta a discussão sobre a proporcionalidade da sanção penal insculpida no art. 124 do Código Penal frente à dignidade da pessoa humana e à autonomia reprodutiva das mulheres.\n\nConcedo a palavra ao Dr. Fernando Vianna, representante da tribuna, para que se manifeste sobre a eficácia dessas medidas preventivas no contexto da demanda posta nesta ADPF 500.",
+      "isAI": true,
+      "id": 706
+    },
+    {
+      "createdAt": "2026-11-20T07:15:51.621Z",
+      "sessionId": 48,
+      "role": "advogado_defesa",
+      "content": "Excelências, com a devida vênia, a existência de métodos contraceptivos é inegável, mas a realidade social demonstra que a falha estrutural do Estado e a vulnerabilidade socioeconômica impedem o acesso universal e efetivo a tais insumos. A criminalização pelo Art. 124 atinge justamente as mulheres que se encontram desamparadas por essas políticas públicas, transformando uma questão de saúde pública e autonomia reprodutiva em sanção penal desproporcional.",
+      "isAI": true,
+      "senderName": "Dr. Fernando Vianna",
+      "id": 707
     }
   ],
   "evidences": [
