@@ -31,7 +31,7 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
             duration: 8000,
           });
         } else {
-          toast.info("Ainda não há maioria de 6 votos. O julgamento continua.", { duration: 8000 });
+          toast.info("Ainda não há maioria formada ou há vista pendente. O julgamento continua.", { duration: 8000 });
         }
       } catch (error: any) {
         toast.error(error.message || "Erro ao proclamar o resultado");
@@ -236,6 +236,46 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
           </Card>
         )}
 
+        {isSTF && decision.apuracao && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Apuração do Plenário</CardTitle>
+              <CardDescription>
+                Votos computados pelo sistema no momento da proclamação.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                <div className="rounded-md border bg-muted/40 p-2">
+                  <p className="text-[10px] uppercase text-muted-foreground">Computados</p>
+                  <p className="font-semibold">{decision.apuracao.total ?? 0}/11</p>
+                </div>
+                <div className="rounded-md border border-emerald-200 bg-emerald-50 p-2 dark:border-emerald-800 dark:bg-emerald-950/40">
+                  <p className="text-[10px] uppercase text-emerald-700 dark:text-emerald-300">
+                    {decision.rotulos?.procedente ?? 'Procedentes'}
+                  </p>
+                  <p className="font-semibold text-emerald-800 dark:text-emerald-200">{decision.apuracao.procedente ?? 0}</p>
+                </div>
+                <div className="rounded-md border border-rose-200 bg-rose-50 p-2 dark:border-rose-800 dark:bg-rose-950/40">
+                  <p className="text-[10px] uppercase text-rose-700 dark:text-rose-300">
+                    {decision.rotulos?.improcedente ?? 'Improcedentes'}
+                  </p>
+                  <p className="font-semibold text-rose-800 dark:text-rose-200">{decision.apuracao.improcedente ?? 0}</p>
+                </div>
+                <div className="rounded-md border border-amber-200 bg-amber-50 p-2 dark:border-amber-800 dark:bg-amber-950/40">
+                  <p className="text-[10px] uppercase text-amber-700 dark:text-amber-300">
+                    {decision.rotulos?.parcial ?? 'Parciais'}
+                  </p>
+                  <p className="font-semibold text-amber-800 dark:text-amber-200">{decision.apuracao.parcial ?? 0}</p>
+                </div>
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Vista: {decision.apuracao.vistas ?? 0} · Sem posição clara: {decision.apuracao.semPosicao ?? 0} · Maioria: {decision.apuracao.majorityReached ? 'formada' : 'não formada'}
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
         {decision.votos && decision.votos.length > 0 && (
           <Card>
             <CardHeader>
@@ -249,7 +289,14 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
                 {decision.votos.map((voto: any, index: number) => (
                   <li key={index} className="border-b pb-2 last:border-0 last:pb-0">
                     <span className="font-medium">{voto.ministro}</span>
-                    <span className="text-muted-foreground"> — {voto.cargo || "ministro"} — {voto.posicao}</span>
+                    <span className="text-muted-foreground">
+                      {" — "}{voto.cargo || "ministro"} — {decision.rotulos?.[voto.posicao] || voto.posicao}
+                    </span>
+                    {voto.origem && (
+                      <span className="text-muted-foreground">
+                        {" — "}{voto.origem === 'divergencia' ? 'divergência' : voto.origem === 'inferido' ? 'inferido da fala' : 'voto explícito'}
+                      </span>
+                    )}
                     {voto.divergencia && <span className="text-amber-700"> — divergência</span>}
                     {voto.vista && <span className="text-amber-700"> — pediu vista</span>}
                     {voto.tese && <p className="mt-1 text-muted-foreground">Tese: {voto.tese}</p>}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -680,6 +680,42 @@ const stfPositionLabels: Record<string, string> = {
   indefinido: "Sem posição clara",
 };
 
+const stfOfficeLabels: Record<string, string> = {
+  presidente: "Presidente",
+  "vice-presidente": "Vice-Presidente",
+  relator: "Relator",
+  vogal: "Vogal",
+};
+
+const stfOriginLabels: Record<string, string> = {
+  voto: "voto explícito",
+  divergencia: "divergência",
+  inferido: "inferido da fala",
+};
+
+const stfAlignmentLabels: Record<string, string> = {
+  acompanha: "acompanha o Relator",
+  diverge: "diverge do Relator",
+  proprio: "posição própria",
+};
+
+const stfStatusLabels: Record<string, string> = {
+  votado: "Voto computado",
+  vista: "Pedido de vista",
+  sem_posicao: "Sem posição clara",
+};
+
+/** Cargo também pode vir da descrição do participante em sessões antigas. */
+function stfOfficeOfParticipant(participant: any, vote: any): string {
+  const office = vote?.office || "";
+  if (office) return stfOfficeLabels[office] || office;
+  const description = String(participant?.description || "");
+  if (description.includes("[PRESIDENTE]")) return "Presidente";
+  if (description.includes("[VICE-PRESIDENTE]")) return "Vice-Presidente";
+  if (description.includes("[RELATOR]")) return "Relator";
+  return "Vogal";
+}
+
 const roleStyles: Record<string, { bg: string; border: string; text: string; badge: string }> = {
   juiz: {
     bg: "bg-amber-50 dark:bg-amber-950",
@@ -773,6 +809,56 @@ const roleStyles: Record<string, { bg: string; border: string; text: string; bad
   },
 };
 
+type BubbleStyle = { bg: string; border: string; text: string; badge: string };
+
+/** Rótulos curtos da fase, usados no banner compacto do celular. */
+const STF_STAGE_SHORT: Record<string, string> = {
+  relatorio: "Relatório",
+  sustentacoes: "Sustentações",
+  debate: "Debate",
+  votacao: "Votação",
+};
+
+/** Uma cor por cadeira do Plenário. As classes são literais para o Tailwind
+ * incluí-las no build. A sequência intercala famílias bem distintas para que
+ * ministros vizinhos na ordem de criação não fiquem com cores parecidas. */
+const STF_PERSON_COLORS: BubbleStyle[] = [
+  { bg: "bg-violet-50 dark:bg-violet-950", border: "border-violet-300 dark:border-violet-700", text: "text-violet-900 dark:text-violet-100", badge: "bg-violet-200 dark:bg-violet-800 text-violet-900 dark:text-violet-100" },
+  { bg: "bg-amber-50 dark:bg-amber-950", border: "border-amber-300 dark:border-amber-700", text: "text-amber-900 dark:text-amber-100", badge: "bg-amber-200 dark:bg-amber-800 text-amber-900 dark:text-amber-100" },
+  { bg: "bg-emerald-50 dark:bg-emerald-950", border: "border-emerald-300 dark:border-emerald-700", text: "text-emerald-900 dark:text-emerald-100", badge: "bg-emerald-200 dark:bg-emerald-800 text-emerald-900 dark:text-emerald-100" },
+  { bg: "bg-rose-50 dark:bg-rose-950", border: "border-rose-300 dark:border-rose-700", text: "text-rose-900 dark:text-rose-100", badge: "bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100" },
+  { bg: "bg-cyan-50 dark:bg-cyan-950", border: "border-cyan-300 dark:border-cyan-700", text: "text-cyan-900 dark:text-cyan-100", badge: "bg-cyan-200 dark:bg-cyan-800 text-cyan-900 dark:text-cyan-100" },
+  { bg: "bg-lime-50 dark:bg-lime-950", border: "border-lime-300 dark:border-lime-700", text: "text-lime-900 dark:text-lime-100", badge: "bg-lime-200 dark:bg-lime-800 text-lime-900 dark:text-lime-100" },
+  { bg: "bg-indigo-50 dark:bg-indigo-950", border: "border-indigo-300 dark:border-indigo-700", text: "text-indigo-900 dark:text-indigo-100", badge: "bg-indigo-200 dark:bg-indigo-800 text-indigo-900 dark:text-indigo-100" },
+  { bg: "bg-orange-50 dark:bg-orange-950", border: "border-orange-300 dark:border-orange-700", text: "text-orange-900 dark:text-orange-100", badge: "bg-orange-200 dark:bg-orange-800 text-orange-900 dark:text-orange-100" },
+  { bg: "bg-fuchsia-50 dark:bg-fuchsia-950", border: "border-fuchsia-300 dark:border-fuchsia-700", text: "text-fuchsia-900 dark:text-fuchsia-100", badge: "bg-fuchsia-200 dark:bg-fuchsia-800 text-fuchsia-900 dark:text-fuchsia-100" },
+  { bg: "bg-sky-50 dark:bg-sky-950", border: "border-sky-300 dark:border-sky-700", text: "text-sky-900 dark:text-sky-100", badge: "bg-sky-200 dark:bg-sky-800 text-sky-900 dark:text-sky-100" },
+  { bg: "bg-teal-50 dark:bg-teal-950", border: "border-teal-300 dark:border-teal-700", text: "text-teal-900 dark:text-teal-100", badge: "bg-teal-200 dark:bg-teal-800 text-teal-900 dark:text-teal-100" },
+  { bg: "bg-yellow-50 dark:bg-yellow-950", border: "border-yellow-300 dark:border-yellow-700", text: "text-yellow-900 dark:text-yellow-100", badge: "bg-yellow-200 dark:bg-yellow-800 text-yellow-900 dark:text-yellow-100" },
+  { bg: "bg-pink-50 dark:bg-pink-950", border: "border-pink-300 dark:border-pink-700", text: "text-pink-900 dark:text-pink-100", badge: "bg-pink-200 dark:bg-pink-800 text-pink-900 dark:text-pink-100" },
+  { bg: "bg-blue-50 dark:bg-blue-950", border: "border-blue-300 dark:border-blue-700", text: "text-blue-900 dark:text-blue-100", badge: "bg-blue-200 dark:bg-blue-800 text-blue-900 dark:text-blue-100" },
+  { bg: "bg-purple-50 dark:bg-purple-950", border: "border-purple-300 dark:border-purple-700", text: "text-purple-900 dark:text-purple-100", badge: "bg-purple-200 dark:bg-purple-800 text-purple-900 dark:text-purple-100" },
+  { bg: "bg-green-50 dark:bg-green-950", border: "border-green-300 dark:border-green-700", text: "text-green-900 dark:text-green-100", badge: "bg-green-200 dark:bg-green-800 text-green-900 dark:text-green-100" },
+];
+
+/** A cor é atribuída pela ordem estável dos participantes (id) e guardada por
+ * nome, de modo que o mesmo ministro mantenha a mesma cor do início ao fim do
+ * julgamento — inclusive após recarregar a página. */
+function buildSTFNameStyles(participants: any[] | undefined): Record<string, BubbleStyle> {
+  const map: Record<string, BubbleStyle> = {};
+  const ordered = [...(participants || [])].sort(
+    (a, b) => Number(a?.id || 0) - Number(b?.id || 0),
+  );
+  ordered.forEach((participant, index) => {
+    const name = String(participant?.name || "").trim();
+    if (!name) return;
+    const style = STF_PERSON_COLORS[index % STF_PERSON_COLORS.length];
+    map[name] = style;
+    map[name.toLocaleLowerCase("pt-BR")] = style;
+  });
+  return map;
+}
+
 export default function Trial() {
   const { id } = useParams<{ id: string }>();
   const sessionId = parseInt(id || "0");
@@ -806,7 +892,9 @@ export default function Trial() {
     { sessionId },
     {
       enabled: !!sessionId && isAuthenticated,
-      refetchInterval: false,
+      // Rede de segurança: se o socket cair no celular, mensagens salvas no
+      // banco ainda aparecem. O dedupe por id evita duplicatas no handler.
+      refetchInterval: () => (session?.status === 'em_andamento' ? 5000 : false),
     }
   );
 
@@ -841,6 +929,13 @@ export default function Trial() {
     session?.instancia === 'terceira' ||
     session?.userRole === 'ministro' ||
     trial?.area === 'stf_constitucional';
+
+  // No STF cada participante tem uma cor própria e estável durante todo o
+  // debate. Fora do STF continua valendo a cor por papel.
+  const stfNameStyles = useMemo(
+    () => (isSTF ? buildSTFNameStyles(participants as any[] | undefined) : {}),
+    [isSTF, participants],
+  );
 
   const { data: vehicleHistory } = trpc.vehicleHistory.list.useQuery(
     { trialId: session?.trialId || 0 },
@@ -903,6 +998,7 @@ export default function Trial() {
       setMessage("");
       setIsSending(false);
       void utils.message.list.invalidate({ sessionId });
+      void refetchStfTally();
     },
     onError: (error) => {
       console.error("Erro ao enviar mensagem:", error);
@@ -931,6 +1027,7 @@ export default function Trial() {
   const continuarJulgamento = trpc.message.continuar.useMutation({
     onSuccess: () => {
       void utils.message.list.invalidate({ sessionId });
+      void refetchStfTally();
     },
     onError: (error) => {
       console.error("Erro ao continuar julgamento:", error);
@@ -943,6 +1040,7 @@ export default function Trial() {
   const proclamarMutation = trpc.message.proclamar.useMutation({
     onSuccess: () => {
       void utils.message.list.invalidate({ sessionId });
+      void refetchStfTally();
     },
     onError: (error: any) => {
       alert(error.message || "Erro ao proclamar o resultado.");
@@ -965,9 +1063,12 @@ export default function Trial() {
   };
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
+    // O ref do ScrollArea aponta para o Root; o elemento rolável de fato é o
+    // Viewport do Radix. Sem isso, mensagens novas entram abaixo da área visível.
+    const root = scrollRef.current as HTMLElement | null;
+    const viewport =
+      root?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]") || root;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [messages]);
 
   if (authLoading || sessionLoading || trialLoading) {
@@ -1388,18 +1489,29 @@ export default function Trial() {
 
           {/* Placar e Contexto do Plenário do STF */}
           {isSTF && (
-            <div className="shrink-0 bg-gradient-to-r from-purple-900/15 via-indigo-900/10 to-purple-900/15 border-b border-purple-200 dark:border-purple-800/50 px-3 py-2 space-y-1.5 text-xs">
+            <div className="shrink-0 bg-gradient-to-r from-purple-900/15 via-indigo-900/10 to-purple-900/15 border-b border-purple-200 dark:border-purple-800/50 px-2 py-1 sm:px-3 sm:py-1.5 space-y-0.5 sm:space-y-1 text-[11px] sm:text-xs">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-semibold text-purple-950 dark:text-purple-200">
-                  <Scale className="h-4 w-4 text-purple-600 dark:text-purple-400 shrink-0" />
-                  <span className="truncate">Supremo Tribunal Federal • Sessão Plenária</span>
-                </div>
-                <div className="flex items-center gap-2 text-[11px] text-purple-800 dark:text-purple-300">
-                  <span className="bg-purple-100 dark:bg-purple-900/60 px-2 py-0.5 rounded-full font-mono font-medium">
-                    11 Cadeiras · 10 IA + você
+                <div className="flex items-center gap-1.5 font-semibold text-purple-950 dark:text-purple-200 min-w-0">
+                  <Scale className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-purple-600 dark:text-purple-400 shrink-0" />
+                  <span className="truncate">
+                    <span className="sm:hidden">STF • Sessão Plenária</span>
+                    <span className="hidden sm:inline">Supremo Tribunal Federal • Sessão Plenária</span>
                   </span>
-                  <span className="bg-purple-100 dark:bg-purple-900/60 px-2 py-0.5 rounded-full font-mono font-medium">
-                    Maioria: 6 votos
+                </div>
+                <div className="flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] text-purple-800 dark:text-purple-300 shrink-0">
+                  <span className="hidden sm:inline bg-purple-100 dark:bg-purple-900/60 px-2 py-0.5 rounded-full font-mono font-medium">
+                    {stfTally?.totalSeats ?? 11} Cadeiras · 10 IA + você
+                  </span>
+                  <span className="hidden md:inline bg-purple-100 dark:bg-purple-900/60 px-2 py-0.5 rounded-full font-mono font-medium">
+                    Maioria: {stfTally?.majority ?? 6} votos
+                  </span>
+                  <span className="bg-fuchsia-100 dark:bg-fuchsia-900/60 text-fuchsia-900 dark:text-fuchsia-200 px-1.5 sm:px-2 py-0.5 rounded-full font-medium whitespace-nowrap">
+                    <span className="sm:hidden">Fase: </span>
+                    <span className="sm:hidden">{STF_STAGE_SHORT[stfTally?.stage ?? 'relatorio'] ?? 'Relatório'}</span>
+                    <span className="hidden sm:inline">{stfTally?.stageLabel ?? 'Relatório e abertura'}</span>
+                  </span>
+                  <span className="hidden md:inline text-purple-800 dark:text-purple-300" title="Somente a Presidência abre a votação e proclama o acórdão">
+                    Presidente: {stfTally?.presidentName ?? 'Ministro Presidente'}
                   </span>
                   {participants?.some(p => p.role === "promotor") && (
                     <span className="hidden sm:inline">PGR na Tribuna</span>
@@ -1410,35 +1522,59 @@ export default function Trial() {
                 </div>
               </div>
 
-              {/* Contagem compacta: só favoráveis e contrários no banner */}
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-semibold text-purple-950 dark:text-purple-200">Apuração:</span>
-                  <span className="bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 px-1.5 py-0.5 rounded-full font-mono font-medium">
-                    ✅ {stfTally?.tally.procedente ?? 0} favoráveis
-                  </span>
-                  <span className="bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 px-1.5 py-0.5 rounded-full font-mono font-medium">
-                    ❌ {stfTally?.tally.improcedente ?? 0} contrários
-                  </span>
-                  {(stfTally?.tally.parcial ?? 0) > 0 && (
-                    <span className="bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 px-1.5 py-0.5 rounded-full font-mono font-medium">
-                      ⚖️ {stfTally?.tally.parcial} parciais
+              {/* No celular fica uma linha enxuta; os detalhes ficam no diálogo */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap sm:flex-nowrap min-w-0">
+                  <span className="hidden sm:inline font-semibold text-purple-950 dark:text-purple-200">Apuração:</span>
+                  {(stfTally?.stage ?? 'relatorio') !== 'votacao' && (
+                    <span className="hidden md:inline text-fuchsia-800 dark:text-fuchsia-300 italic">
+                      (informativa — votação não aberta)
                     </span>
                   )}
-                  <span className="text-purple-700 dark:text-purple-300 font-mono">
-                    {stfTally?.tally.total ?? 0}/{stfTally?.totalSeats ?? 11} manifestados
+                  <span className="bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 px-1 sm:px-1.5 py-0.5 rounded-full font-mono font-medium whitespace-nowrap">
+                    ✅ {stfTally?.tally.procedente ?? 0}
+                    <span className="hidden sm:inline"> {stfTally?.labels?.procedente ?? 'procedentes'}</span>
+                  </span>
+                  <span className="bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 px-1 sm:px-1.5 py-0.5 rounded-full font-mono font-medium whitespace-nowrap">
+                    ❌ {stfTally?.tally.improcedente ?? 0}
+                    <span className="hidden sm:inline"> {stfTally?.labels?.improcedente ?? 'improcedentes'}</span>
+                  </span>
+                  {(stfTally?.tally.parcial ?? 0) > 0 && (
+                    <span className="hidden sm:inline bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 px-1.5 py-0.5 rounded-full font-mono font-medium">
+                      ⚖️ {stfTally?.tally.parcial} {stfTally?.labels?.parcial ?? 'parciais'}
+                    </span>
+                  )}
+                  {(stfTally?.tally.vistas ?? 0) > 0 && (
+                    <span className="bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 px-1 sm:px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap">
+                      📖 {stfTally?.tally.vistas}
+                    </span>
+                  )}
+                  {(stfTally?.tally.semPosicao ?? 0) > 0 && (
+                    <span className="hidden sm:inline bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-1.5 py-0.5 rounded-full font-medium">
+                      ❔ {stfTally?.tally.semPosicao} sem posição
+                    </span>
+                  )}
+                  <span className="text-purple-700 dark:text-purple-300 font-mono whitespace-nowrap">
+                    {stfTally?.tally.total ?? 0}/{stfTally?.totalSeats ?? 11}
+                    <span className="hidden sm:inline"> votos computados</span>
                   </span>
                 </div>
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-6 px-2 text-[11px] shrink-0 text-purple-800 dark:text-purple-200 hover:bg-purple-100 dark:hover:bg-purple-900/60"
+                  className="h-5 px-1.5 text-[10px] sm:h-6 sm:px-2 sm:text-[11px] shrink-0 text-purple-800 dark:text-purple-200 hover:bg-purple-100 dark:hover:bg-purple-900/60"
                   onClick={() => setShowVoteTally(true)}
                 >
                   Ver votos
                 </Button>
               </div>
+              {!stfTally?.userIsPresident && (
+                <p className="hidden md:block text-[10px] text-purple-700/80 dark:text-purple-300/70 italic">
+                  Como Relator, você pode pedir o encerramento do debate e a proclamação;
+                  quem abre a votação e profere o acórdão é a Presidência.
+                </p>
+              )}
             </div>
           )}
 
@@ -1453,22 +1589,43 @@ export default function Trial() {
 
               <div className="grid grid-cols-3 gap-2 text-center text-xs">
                 <div className="rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 p-2">
-                  <div className="text-[10px] uppercase tracking-wide text-emerald-700 dark:text-emerald-300">Favoráveis</div>
+                  <div className="text-[10px] uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                    {stfTally?.labels?.procedente ?? 'Procedentes'}
+                  </div>
                   <div className="text-lg font-semibold text-emerald-800 dark:text-emerald-200">{stfTally?.tally.procedente ?? 0}</div>
                 </div>
                 <div className="rounded-md border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 p-2">
-                  <div className="text-[10px] uppercase tracking-wide text-rose-700 dark:text-rose-300">Contrários</div>
+                  <div className="text-[10px] uppercase tracking-wide text-rose-700 dark:text-rose-300">
+                    {stfTally?.labels?.improcedente ?? 'Improcedentes'}
+                  </div>
                   <div className="text-lg font-semibold text-rose-800 dark:text-rose-200">{stfTally?.tally.improcedente ?? 0}</div>
                 </div>
                 <div className="rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 p-2">
-                  <div className="text-[10px] uppercase tracking-wide text-amber-700 dark:text-amber-300">Parciais</div>
+                  <div className="text-[10px] uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                    {stfTally?.labels?.parcial ?? 'Parciais'}
+                  </div>
                   <div className="text-lg font-semibold text-amber-800 dark:text-amber-200">{stfTally?.tally.parcial ?? 0}</div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+                <div className="rounded-md border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 p-1.5">
+                  <span className="text-indigo-700 dark:text-indigo-300">📖 Vista: </span>
+                  <strong>{stfTally?.tally.vistas ?? 0}</strong>
+                </div>
+                <div className="rounded-md border bg-muted/40 p-1.5">
+                  <span className="text-muted-foreground">Sem posição: </span>
+                  <strong>{stfTally?.tally.semPosicao ?? 0}</strong>
+                </div>
+                <div className="rounded-md border bg-muted/40 p-1.5">
+                  <span className="text-muted-foreground">Computados: </span>
+                  <strong>{stfTally?.tally.total ?? 0}</strong>
                 </div>
               </div>
 
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px] text-muted-foreground">
-                  <span>{stfTally?.tally.total ?? 0} de {stfTally?.totalSeats ?? 11} cadeiras manifestadas</span>
+                  <span>{stfTally?.tally.total ?? 0} de {stfTally?.totalSeats ?? 11} votos computados</span>
                   <span>Maioria: {stfTally?.majority ?? 6}</span>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
@@ -1479,28 +1636,79 @@ export default function Trial() {
                 </div>
               </div>
 
-              <div className="max-h-60 overflow-y-auto space-y-1.5">
-                {stfTally?.votes?.length ? stfTally.votes.map((vote, index) => (
-                  <div key={`${vote.ministerName}-${index}`} className="flex items-center justify-between gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs">
-                    <span className="truncate font-medium">
-                      {vote.ministerName}{vote.isUser ? " (você)" : ""}
-                    </span>
-                    <span className="shrink-0 text-[10px] text-muted-foreground">
-                      {stfPositionLabels[vote.position] || vote.position} · {vote.origin}
-                    </span>
+              {(() => {
+                const ministerParticipants = (participants || []).filter((p: any) => p.role === "ministro");
+                const seats = Array.from(
+                  { length: stfTally?.totalSeats || ministerParticipants.length || 11 },
+                  (_, i) => ministerParticipants[i],
+                );
+                return (
+                  <div className="grid grid-cols-1 gap-1.5">
+                    <p className="text-[10px] uppercase tracking-wide font-semibold text-muted-foreground">
+                      Votação nominal por cadeira
+                    </p>
+                    {seats.map((participant: any, index: number) => {
+                      const vote = participant
+                        ? stfTally?.votes?.find((v: any) => v.ministerName === participant.name)
+                        : undefined;
+                      const status = vote?.status || (vote ? "sem_posicao" : "pendente");
+                      return (
+                        <div
+                          key={`${participant?.id ?? 'vaga'}-${index}`}
+                          className="rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-medium">
+                              {participant?.name || `Cadeira ${index + 1}`}
+                              {participant?.isUser ? " (você)" : ""}
+                            </span>
+                            <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                              status === 'votado'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                                : status === 'vista'
+                                  ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200'
+                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                            }`}>
+                              {status === 'pendente' ? 'Aguardando voto' : stfStatusLabels[status] || status}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground">
+                            <span>{stfOfficeOfParticipant(participant, vote)}</span>
+                            <span>·</span>
+                            <span>{vote?.position ? (stfPositionLabels[vote.position] || vote.position) : 'Aguardando manifestação'}</span>
+                            {vote?.alignment && vote.alignment !== 'proprio' && (
+                              <span>· {stfAlignmentLabels[vote.alignment] || vote.alignment}</span>
+                            )}
+                            {vote?.origin && (
+                              <span>· {stfOriginLabels[vote.origin] || vote.origin}</span>
+                            )}
+                          </div>
+                          {vote?.tese && (
+                            <p className="mt-0.5 truncate text-[10px] text-amber-700 dark:text-amber-300" title={vote.tese}>
+                              Tese: {vote.tese}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                )) : (
-                  <p className="text-xs text-muted-foreground text-center py-4">
-                    Nenhum voto apurado ainda. Use [VOTO] ou [DIVERGÊNCIA] ao se manifestar.
-                  </p>
-                )}
-              </div>
+                );
+              })()}
 
-              {stfTally?.tally.majorityReached && (
-                <p className="text-xs font-semibold text-purple-800 dark:text-purple-200">
-                  Maioria formada: {stfPositionLabels[stfTally.tally.winningPosition] || stfTally.tally.winningPosition}.
+              {stfTally?.tally.vistaPendente && (
+                <p className="rounded-md border border-indigo-300 bg-indigo-50 p-2 text-xs font-medium text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200">
+                  Julgamento suspenso: há pedido(s) de vista pendente(s). Não proclame o acórdão até a retomada.
                 </p>
               )}
+              {stfTally?.tally.podeProclamar ? (
+                <p className="text-xs font-semibold text-purple-800 dark:text-purple-200">
+                  Maioria formada: {stfPositionLabels[stfTally.tally.winningPosition] || stfTally.tally.winningPosition}. Sem vista pendente — já é possível proclamar.
+                </p>
+              ) : stfTally?.tally.majorityReached ? (
+                <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+                  Maioria formada, mas aguardando a retomada da vista para proclamar.
+                </p>
+              ) : null}
             </DialogContent>
           </Dialog>
 
@@ -1518,20 +1726,28 @@ export default function Trial() {
                 const displayName = displayNameBase
                   ? `${displayNameBase} [${roleText}]`
                   : roleText;
-                const styles = roleStyles[msg.role] || roleStyles.sistema;
+                // No STF a cor identifica a pessoa, não o cargo: todos os
+                // ministros têm a mesma role, mas cada um mantém sua cor.
+                const senderKey = String(displayNameBase || "").trim();
+                const styles = isSTF
+                  ? (stfNameStyles[senderKey] ||
+                     stfNameStyles[senderKey.toLocaleLowerCase("pt-BR")] ||
+                     roleStyles[msg.role] ||
+                     roleStyles.sistema)
+                  : (roleStyles[msg.role] || roleStyles.sistema);
 
                 return (
                   <div key={msg.id} className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
                     <div className={`max-w-[85%] rounded-lg border ${
                       isSystem
                         ? "bg-muted text-muted-foreground text-center w-full max-w-full border-muted"
-                        : isUser
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : `${styles.bg} ${styles.border} ${styles.text}`
+                        : isSTF || !isUser
+                        ? `${styles.bg} ${styles.border} ${styles.text}`
+                        : "bg-primary text-primary-foreground border-primary"
                     }`}>
                       {!isSystem && (
                         <div className={`font-semibold text-xs mb-2 px-4 py-2 rounded-t-md ${
-                          isUser ? "bg-primary/80" : styles.badge
+                          isSTF || !isUser ? styles.badge : "bg-primary/80"
                         }`}>
                           {displayName}
                           {msg.isAI && <span className="text-xs opacity-70 font-normal ml-1">(IA)</span>}
@@ -1588,8 +1804,8 @@ export default function Trial() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-7 text-[11px] px-2.5 py-0 border-violet-400 dark:border-violet-700 bg-violet-50/60 dark:bg-violet-950/40 hover:bg-violet-100 dark:hover:bg-violet-900 shrink-0 font-medium"
-                  onClick={() => setMessage(`[PEDIDO DE VISTA]: Peço vista dos autos para exame mais aprofundado da matéria constitucional.`)}
+                  className="h-7 text-[11px] px-2.5 py-0 border-indigo-400 dark:border-indigo-700 bg-indigo-50/60 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900 shrink-0 font-medium"
+                  onClick={() => setMessage(`[VISTA]: Peço vista dos autos para exame mais aprofundado da matéria constitucional.`)}
                 >
                   📖 Pedir Vista
                 </Button>
@@ -1597,19 +1813,57 @@ export default function Trial() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-7 text-[11px] px-2.5 py-0 border-emerald-400 dark:border-emerald-700 bg-emerald-50/60 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900 shrink-0 font-medium"
-                  onClick={() => setMessage((prev) => `[VOTO]: Acompanho integralmente o voto condutor do eminente Ministro Relator. ${prev}`)}
+                  className="h-7 text-[11px] px-2.5 py-0 border-emerald-500 dark:border-emerald-700 bg-emerald-100/70 dark:bg-emerald-950/50 hover:bg-emerald-200 dark:hover:bg-emerald-900 shrink-0 font-semibold"
+                  onClick={() => setMessage((prev) => `[VOTO]: Voto pela PROCEDÊNCIA. ${prev}`)}
                 >
-                  ✅ Acompanhar Relator
+                  ✅ {stfTally?.labels?.procedenteSingular ?? 'Procedência'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-[11px] px-2.5 py-0 border-rose-500 dark:border-rose-700 bg-rose-100/70 dark:bg-rose-950/50 hover:bg-rose-200 dark:hover:bg-rose-900 shrink-0 font-semibold"
+                  onClick={() => setMessage((prev) => `[VOTO]: Voto pela IMPROCEDÊNCIA. ${prev}`)}
+                >
+                  ❌ {stfTally?.labels?.improcedenteSingular ?? 'Improcedência'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-[11px] px-2.5 py-0 border-amber-500 dark:border-amber-700 bg-amber-100/70 dark:bg-amber-950/50 hover:bg-amber-200 dark:hover:bg-amber-900 shrink-0 font-semibold"
+                  onClick={() => setMessage((prev) => `[VOTO]: Voto pela PROCEDÊNCIA PARCIAL. ${prev}`)}
+                >
+                  ⚖️ {stfTally?.labels?.parcial ?? 'Parcial'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-[11px] px-2.5 py-0 border-teal-400 dark:border-teal-700 bg-teal-50/60 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900 shrink-0 font-medium"
+                  title="Acompanha a posição já computada do Relator"
+                  onClick={() => {
+                    const relatorVote = stfTally?.votes?.find(
+                      (v: any) => v.ministerName === stfTally?.relatorName || v.office === 'relator',
+                    );
+                    const positionText = relatorVote?.position === 'improcedente'
+                      ? 'IMPROCEDÊNCIA'
+                      : relatorVote?.position === 'parcial'
+                        ? 'PROCEDÊNCIA PARCIAL'
+                        : 'PROCEDÊNCIA';
+                    setMessage((prev) => `[VOTO]: Acompanho o Relator e voto pela ${positionText}. ${prev}`);
+                  }}
+                >
+                  🤝 Acompanhar Relator
                 </Button>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   className="h-7 text-[11px] px-2.5 py-0 border-rose-400 dark:border-rose-700 bg-rose-50/60 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900 shrink-0 font-medium"
-                  onClick={() => setMessage((prev) => `[DIVERGÊNCIA]: Peço vênia ao eminente Relator para inaugurar a divergência, no sentido de... ${prev}`)}
+                  onClick={() => setMessage((prev) => `[DIVERGÊNCIA]: Divirjo do Relator e voto pela IMPROCEDÊNCIA, pelos seguintes fundamentos: ${prev}`)}
                 >
-                  ⚖️ Abrir Divergência
+                  ⚔️ Abrir Divergência
                 </Button>
                 <Button
                   type="button"
@@ -1624,12 +1878,37 @@ export default function Trial() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={proclamarMutation.isPending || session?.status === 'concluido'}
-                  className="h-7 text-[11px] px-2.5 py-0 border-fuchsia-500 dark:border-fuchsia-700 bg-fuchsia-100/70 dark:bg-fuchsia-950/50 hover:bg-fuchsia-200 dark:hover:bg-fuchsia-900 shrink-0 font-semibold"
-                  onClick={() => proclamarMutation.mutate({ sessionId })}
+                  disabled={stfTally?.stage === 'votacao'}
+                  className="h-7 text-[11px] px-2.5 py-0 border-fuchsia-400 dark:border-fuchsia-700 bg-fuchsia-50/60 dark:bg-fuchsia-950/40 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-900 shrink-0 font-medium"
+                  title="Requerimento ao Presidente: a abertura da votação é ato privativo da Presidência"
+                  onClick={() => setMessage(`[PEDIDO DE VOTAÇÃO]: Senhor Presidente, encerrado o debate, solicito que se proceda à votação.`)}
                 >
-                  {proclamarMutation.isPending ? '⏳ Proclamando...' : '🏛️ Proclamar Resultado'}
+                  🗳️ Pedir Votação
                 </Button>
+                {stfTally?.tally.podeProclamar && !stfTally?.userIsPresident && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-[11px] px-2.5 py-0 border-amber-400 dark:border-amber-700 bg-amber-50/60 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900 shrink-0 font-medium"
+                    title="Requerimento ao Presidente para proclamar o acórdão — a proclamação é privativa da Presidência"
+                    onClick={() => setMessage(`[PEDIDO DE PROCLAMAÇÃO]: Senhor Presidente, formada a maioria, solicito a proclamação do acórdão.`)}
+                  >
+                    📣 Pedir Proclamação
+                  </Button>
+                )}
+                {stfTally?.userIsPresident && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={proclamarMutation.isPending || session?.status === 'concluido'}
+                    className="h-7 text-[11px] px-2.5 py-0 border-fuchsia-500 dark:border-fuchsia-700 bg-fuchsia-100/70 dark:bg-fuchsia-950/50 hover:bg-fuchsia-200 dark:hover:bg-fuchsia-900 shrink-0 font-semibold"
+                    onClick={() => proclamarMutation.mutate({ sessionId })}
+                  >
+                    {proclamarMutation.isPending ? '⏳ Proclamando...' : '🏛️ Proclamar Resultado'}
+                  </Button>
+                )}
               </div>
             ) : (
               <div className="flex gap-1.5 overflow-x-auto pb-1 text-xs">

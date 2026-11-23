@@ -376,7 +376,7 @@ describe("Fallback: IAs gratuitas do OpenRouter primeiro", () => {
     expect(allModels[allModels.length - 1]).toBe("openrouter/free");
   });
 
-  it("só aciona o Gemini depois que todas as gratuitas falham", async () => {
+  it("só aciona o próximo provedor configurado depois que todas as gratuitas falham", async () => {
     const urls: string[] = [];
     globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
       urls.push(url);
@@ -385,6 +385,15 @@ describe("Fallback: IAs gratuitas do OpenRouter primeiro", () => {
           ok: false,
           status: 429,
           text: async () => "Rate limit exceeded",
+        } as Response;
+      }
+      if (url.includes("api.groq.com")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { role: "assistant", content: "Resposta via Groq" } }],
+          }),
         } as Response;
       }
       return {
@@ -406,7 +415,11 @@ describe("Fallback: IAs gratuitas do OpenRouter primeiro", () => {
 
     const openRouterCalls = urls.filter(url => url.includes("openrouter.ai")).length;
     expect(openRouterCalls).toBe(Math.ceil(FREE_MODEL_CHAIN.length / 3));
-    expect(urls[openRouterCalls]).toContain("generativelanguage.googleapis.com");
-    expect(response.choices[0].message.content).toContain("Resposta via Gemini");
+    const fallbackUrl = urls[openRouterCalls];
+    expect(
+      fallbackUrl.includes("generativelanguage.googleapis.com") ||
+        fallbackUrl.includes("api.groq.com"),
+    ).toBe(true);
+    expect(String(response.choices[0].message.content)).toMatch(/Resposta via (Gemini|Groq)/);
   });
 });

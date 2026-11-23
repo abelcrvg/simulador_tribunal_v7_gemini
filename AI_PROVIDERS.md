@@ -14,7 +14,7 @@ server/routers.ts → invokeLLM() (server/_core/llm.ts)
 
 Com `AI_PROVIDER=auto` (padrão recomendado), o roteador (`server/ai/router.ts`) tenta, nesta ordem:
 
-1. **Groq** — chave própria no app. 30 RPM / 1.000 requisições/dia / 8k TPM no free tier; latência baixa. Rotação entre `qwen/qwen3.8-27b`, `openai/gpt-oss-20b` e `openai/gpt-oss-120b`.
+1. **Groq** — chave própria no app. 30 RPM / 1.000 requisições/dia / 8k TPM no free tier; latência baixa. Rotação entre `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, `allam-2-7b` e `openai/gpt-oss-120b`.
 2. **Gemini** — chave do AI Studio no app; limites por modelo/projeto.
 3. **Cloudflare Workers AI** — `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`; 10.000 Neurons/dia gratuitos. Modelo padrão `@cf/openai/gpt-oss-20b`.
 4. **OpenRouter** — esgota **todas** as IAs `:free` da cadeia (lotes de até 3 modelos por requisição). 50 req/dia sem créditos; 1.000/dia com US$ 10 compridos.

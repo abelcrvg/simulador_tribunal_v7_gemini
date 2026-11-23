@@ -21,9 +21,19 @@ import {
   type HearingDirectorDecision,
 } from "./ai/hearing-director";
 import {
+  buildSTFVotingDirective,
   collectSTFVotes,
   createSTFVoteFromSpeech,
   findSTFOffice,
+  stfDecisionKind,
+  stfPresidencyOf,
+  stfProclamationRequested,
+  stfResultLabels,
+  stfStageOf,
+  stfVotingRequested,
+  STF_PROCLAMATION_REQUEST_MARKER,
+  STF_VOTING_REQUEST_MARKER,
+  type STFPosition,
   STF_FALLBACK_MINISTERS,
   STF_MAJORITY,
   STF_MINISTERS_IA,
@@ -1138,6 +1148,75 @@ function resolveParticipantRole(
   return null;
 }
 
+/** Retorna o PRÓPRIO participante citado pelo nome (nome completo, tratamento
+ * ou chamada direta). No STF dez ministros compartilham a mesma `role`; resolver
+ * apenas o papel fazia sempre o primeiro ministro da lista falar e descartava
+ * a fala já gerada para o ministro efetivamente escolhido pelo Diretor. */
+function resolveParticipantByName<T extends { name?: string | null; isUser?: boolean | null }>(
+  text: string,
+  participants: T[],
+  options: { onlyAI?: boolean; excludeNames?: string[] } = {},
+): T | null {
+  const normalize = (value: string) =>
+    String(value)
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[.,!?;:()[\]"']/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const normalizedText = normalize(text);
+  const excluded = new Set((options.excludeNames || []).map(n => normalize(n)));
+  const candidates = participants.filter(
+    p => p?.name && (!options.onlyAI || !p.isUser) && !excluded.has(normalize(p.name!)),
+  );
+
+  // 1. Nome completo mencionado no texto.
+  for (const participant of candidates) {
+    const name = normalize(participant.name!);
+    if (name.length > 3 && normalizedText.includes(name)) return participant;
+  }
+
+  // 2. Tratamento + primeiro/último nome ("Ministro Tiago", "Dra. Helena").
+  const addressPattern =
+    /(?:sr|sra|srta|dr|dra|doutor|doutora|senhor|senhora|ministro|ministra|presidente|relator|relatora|procurador|procuradora|advogado|advogada)\s+([a-zÀ-ÿ]{3,})/gi;
+  let match: RegExpExecArray | null;
+  while ((match = addressPattern.exec(text)) !== null) {
+    const token = normalize(match[1]);
+    const found = candidates.find(p =>
+      normalize(p.name!).split(" ").includes(token),
+    );
+    if (found) return found;
+  }
+
+  // 3. Nome isolado em posição de chamada ("Tiago, responda...").
+  for (const participant of candidates) {
+    for (const part of normalize(participant.name!).split(" ").filter(p => p.length >= 4)) {
+      const pattern = new RegExp(`(?:^|[\\s,.:;!?])${part}(?:[\\s,.:;!?]|$)`, "i");
+      if (pattern.test(normalizedText)) return participant;
+    }
+  }
+
+  return null;
+}
+
+/** Escolhe um participante que não tenha acabado de falar. No STF, onde dez
+ * ministros têm a mesma role, isso evita que sempre o primeiro da lista fale. */
+function pickRotatingParticipant<T extends { name?: string | null }>(
+  candidates: T[],
+  recentMessages: Array<{ senderName?: string | null }>,
+): T | undefined {
+  if (candidates.length <= 1) return candidates[0];
+  const recent = new Set(
+    recentMessages
+      .filter(m => m.senderName)
+      .slice(-Math.max(1, candidates.length - 1))
+      .map(m => m.senderName),
+  );
+  return candidates.find(p => !recent.has(p.name)) || candidates[0];
+}
+
 // ============================================================
 // CONTEXTO COMPORTAMENTAL DOS PARTICIPANTES
 // ============================================================
@@ -1286,6 +1365,185 @@ Título: ${normalizeParticipantText(trial?.title)}
 Descrição: ${normalizeParticipantText(trial?.description)}
 Fatos: ${factsContext}
 `;
+}
+
+
+type STFProclamationResult = {
+  role: "ministro";
+  content: string;
+  messageId: number;
+  votes: ReturnType<typeof collectSTFVotes>;
+  tally: ReturnType<typeof tallySTFVotes>;
+  teseVencedora: string | null;
+  concluded: boolean;
+  presidenteName: string;
+};
+
+/** Proclamação proferida pela Presidência do STF. É acionada pelo comando
+ * explícito apenas quando o usuário é o Presidente e, no fluxo normal, pelo
+ * término da votação no `continuar` — nunca pelo Relator. */
+async function runSTFProclamation(sessionId: number): Promise<STFProclamationResult> {
+  const session = await db.getSessionById(sessionId);
+  if (!session) throw new Error("Sessão não encontrada");
+
+  const trial = await db.getTrialById(session.trialId);
+  if (!trial) throw new Error("Caso não encontrado");
+  const isSTF = trial.area === "stf_constitucional" ||
+    session.userRole === "ministro" || session.instancia === "terceira";
+  if (!isSTF) throw new Error("A proclamação é exclusiva do Plenário do STF");
+
+  const participants = await db.getSessionParticipants(sessionId);
+  const messages = await db.getSessionMessages(sessionId);
+  const realMessages = messages.filter(m => m.role !== "sistema");
+  if (realMessages.length < 3) {
+    throw new Error("Ainda não houve debate suficiente para proclamar o resultado");
+  }
+
+  const storedVotes = await db.getSTFVotes(sessionId);
+  const votes = collectSTFVotes(messages as any, participants as any, storedVotes as any);
+  const tally = tallySTFVotes(votes);
+  const labels = stfResultLabels(stfDecisionKind(trial));
+  if (tally.vistaPendente) {
+    throw new Error("Há pedido(s) de vista pendente(s). O julgamento fica suspenso até a retomada; não proclame o acórdão agora.");
+  }
+
+  const presidency = stfPresidencyOf(participants as any);
+  const presidenteName = presidency.presidentName || "Ministro Presidente";
+  const relator = participants.find(p => p.isUser && p.role === "ministro") ||
+    findSTFOffice(participants as any, "relator", true);
+  const relatorName = relator?.name || "Ministro Relator";
+
+  const votesText = votes.length
+    ? votes.map(v =>
+        `- ${v.ministerName}${v.isUser ? " (USUÁRIO)" : ""} [${v.office || "ministro"}]: ${v.position} [${v.origin}]` +
+        `${v.alignment === "acompanha" ? " — acompanha o Relator" : ""}` +
+        `${v.alignment === "diverge" ? " — diverge do Relator" : ""}` +
+        `${v.divergencia ? " — divergência" : ""}${v.vista ? " — pediu vista" : ""}` +
+        `${v.status === "sem_posicao" ? " — sem posição clara" : ""}` +
+        `${v.tese ? `\n  Tese: ${v.tese}` : ""}`
+      ).join("\n")
+    : "- Nenhum voto marcado explicitamente; apurar pela manifestação das falas.";
+
+  const conversationContext = realMessages
+    .map(m => `**${m.senderName || m.role} (${m.role})**: ${m.content}`)
+    .join("\n\n");
+
+  const prompt = `Você é **${presidenteName}**, Presidente do Supremo Tribunal Federal. Chegou o momento de PROCLAMAR O RESULTADO do julgamento em Sessão Plenária.
+
+=== CASO ===
+${trial.title}
+Área: ${trial.area}
+${trial.description}
+Fundamentação: ${trial.legalBasis}
+Jurisprudência: ${trial.jurisprudence}
+
+=== PLENÁRIO ===
+${STF_TOTAL_SEATS} ministros. Relator: ${relatorName} (controlado pelo usuário). Presidente: você (${presidenteName}).
+Maioria necessária: ${STF_MAJORITY} votos.
+
+=== APURAÇÃO DOS VOTOS ===
+${votesText}
+Votos computados: ${tally.total} de ${STF_TOTAL_SEATS} cadeiras. Maioria necessária: ${STF_MAJORITY}.
+${labels.procedente}: ${tally.procedente}. ${labels.improcedente}: ${tally.improcedente}. ${labels.parcial}: ${tally.parcial}.
+Sem posição clara: ${tally.semPosicao}. Ainda sem manifestar: ${Math.max(0, STF_TOTAL_SEATS - tally.manifestadas)}.
+Maioria atingida: ${tally.majorityReached ? "SIM" : "NÃO"}.
+
+=== HISTÓRICO DO JULGAMENTO ===
+${conversationContext}
+
+=== SUA MISSÃO ===
+Fale APENAS como o Presidente, em primeira pessoa, com solemnidade regimental. Estruture a proclamação:
+
+1. **RELATÓRIO**: síntese do caso e da controvérsia constitucional, com referência ao Relator ${relatorName}.
+2. **VOTAÇÃO**: relacione os votos apurados, identificando quem acompanhou o relator e quem divergiu. Respeite a apuração acima — não invente votos nem números diferentes.
+3. **TESE**: se cabível (controle concentrado ou RE com repercussão geral), fixe a tese de forma clara e objetiva.
+4. **MODULAÇÃO DE EFEITOS**: se a decisão comportar, indique expressamente a modulação (ou diga que não há modulação).
+5. **DISPOSITIVO E PROCLAMAÇÃO**: declare o resultado por maioria, com o dispositivo (procedência/improcedência, com ou sem modulação) e o nome do acórdão.
+
+Se a maioria NÃO tiver sido atingida, diga explicitamente que não se formou maioria e que o julgamento prossegue — não declare decisão final.
+
+NUNCA escreva falas de outros ministros. NUNCA use termos de 1ª instância (réu, sentença, apelação, júri). Use linguagem do art. 102 da CF/88 e do regimento do STF.
+
+Proclame:`;
+
+  const response = await invokeLLM({
+    messages: [
+      {
+        role: "system",
+        content: `Você é o Presidente do Supremo Tribunal Federal proclamando o resultado de um julgamento colegiado. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}`,
+      },
+      { role: "user", content: prompt },
+    ],
+  });
+
+  const rawContent = response.choices[0]?.message?.content;
+  if (typeof rawContent !== "string") throw new Error("Resposta inválida da IA na proclamação");
+  const userParticipantName = participants.find(p => p.isUser)?.name || "Usuário";
+  const sanitized = sanitizeAIResponse(rawContent, session.userRole, userParticipantName);
+  // A votação nominal é gerada pelo servidor a partir da apuração — a IA
+  // nunca fica responsável por números de votos.
+  const votosNominais = votes
+    .filter(v => v.status === "votado" || (!v.vista && v.position !== "indefinido"))
+    .map(v => `${v.ministerName} (${v.position})`)
+    .join("; ") || "nenhum";
+  const rollCall = tally.majorityReached
+    ? `\n\n---\nApuração nominal (gerada pelo sistema): ${tally.total} voto(s) computado(s) de ${STF_TOTAL_SEATS} cadeiras; maioria de ${STF_MAJORITY}.\n${labels.procedente}: ${tally.procedente}; ${labels.improcedente}: ${tally.improcedente}; ${labels.parcial}: ${tally.parcial}.\nVotos: ${votosNominais}.`
+    : "";
+  const content = sanitized + rollCall;
+
+  const created = await createBroadcastMessage({
+    sessionId,
+    role: "ministro",
+    senderName: presidenteName,
+    content,
+    isAI: true,
+  });
+
+  const verdict = tally.majorityReached
+    ? tally.winningPosition === "procedente"
+      ? "procedente"
+      : tally.winningPosition === "improcedente"
+        ? "improcedente"
+        : "parcialmente_procedente"
+    : undefined;
+
+  const vencedores = votes.filter(v => v.position === tally.winningPosition);
+  const teseVencedora = vencedores.find(v => v.tese)?.tese || vencedores[0]?.excerpt || null;
+
+  if (tally.majorityReached) {
+    await db.updateSessionDecision(
+      sessionId,
+      JSON.stringify({
+        veredicto: verdict,
+        sentencaFundamentada: content,
+        votos: votes.map(v => ({
+          ministro: v.ministerName,
+          cargo: v.office || "ministro",
+          posicao: v.position,
+          origem: v.origin,
+          tese: v.tese || null,
+          vista: Boolean(v.vista),
+          divergencia: Boolean(v.divergencia),
+        })),
+        teseVencedora,
+        apuracao: tally,
+        rotulos: labels,
+        tipo: "acordao_stf",
+      }),
+      "concluido",
+    );
+  }
+
+  return {
+    role: "ministro",
+    content,
+    messageId: created.id,
+    votes,
+    tally,
+    teseVencedora,
+    concluded: tally.majorityReached,
+    presidenteName,
+  };
 }
 
 
@@ -1845,16 +2103,6 @@ FORMATO JSON:`;
           isAI: false,
         });
 
-        const sessionIsSTFForVote = session.instancia === 'terceira' || session.userRole === 'ministro';
-        if (sessionIsSTFForVote && session.userRole === 'ministro' && userParticipant) {
-          const structuredVote = createSTFVoteFromSpeech({
-            speech: input.content,
-            participant: userParticipant as any,
-            messageId: userMessageId,
-          });
-          if (structuredVote) await db.appendSTFVote(input.sessionId, structuredVote);
-        }
-
         // SISTEMA DE OBJEÇÕES: Detectar se usuário disse "OBJEÇÃO!"
         const isObjection = /\bobjeção\b/i.test(input.content) || /\bobjeçao\b/i.test(input.content);
         // No STF não há "juiz de instrução" decidindo objeções: quem conduz é o
@@ -1944,6 +2192,44 @@ Decida AGORA:`;
         const userMessage = input.content.toLowerCase();
         
         const isSTF = trial.area === 'stf_constitucional' || session.userRole === 'ministro' || session.instancia === 'terceira';
+
+        // Placar em tempo real já na primeira resposta após a fala do usuário.
+        let stfVotingDirective = "";
+        let stfRelatorPosition: STFPosition | undefined;
+        if (isSTF) {
+          const storedVotesNow = await db.getSTFVotes(input.sessionId);
+          const votesNow = collectSTFVotes(
+            messageHistory as any,
+            participants as any,
+            storedVotesNow as any,
+          );
+          const relatorNameNow =
+            participants.find(p => p.isUser && p.role === "ministro")?.name || "Ministro Relator";
+          stfRelatorPosition = votesNow.find(
+            v => v.ministerName === relatorNameNow || v.office === "relator",
+          )?.position;
+          const presidencyNow = stfPresidencyOf(participants as any);
+          stfVotingDirective = buildSTFVotingDirective({
+            votes: votesNow,
+            tally: tallySTFVotes(votesNow),
+            relatorName: relatorNameNow,
+            labels: stfResultLabels(stfDecisionKind(trial)),
+            stage: stfStageOf(messageHistory as any, presidencyNow),
+            votingRequested: stfVotingRequested(messageHistory as any),
+            proclamationRequested: stfProclamationRequested(messageHistory as any),
+            presidentName: presidencyNow.presidentName,
+          });
+
+          if (session.userRole === 'ministro' && userParticipant) {
+            const structuredVote = createSTFVoteFromSpeech({
+              speech: input.content,
+              participant: userParticipant as any,
+              messageId: userMessageId,
+              relatorPosition: stfRelatorPosition,
+            });
+            if (structuredVote) await db.appendSTFVote(input.sessionId, structuredVote);
+          }
+        }
 
         // Detectar se é pergunta direta a alguém.
         // Primeiro tentamos identificar o participante pelo NOME.
@@ -2041,13 +2327,24 @@ Decida AGORA:`;
           throw new Error("Nenhum participante de IA encontrado nesta sessão.");
         }
 
-        let speakingParticipant: any = null;
+        // O nome citado pelo usuário é a fonte autoritativa: no STF, dizer
+        // "Ministro Tiago" deve fazer o Tiago responder — não o primeiro
+        // ministro da lista, como acontecia quando só a role era considerada.
+        const namedParticipant = resolveParticipantByName(userMessage, participants, {
+          onlyAI: true,
+          excludeNames: userParticipant ? [userParticipant.name] : [],
+        }) as any;
 
-        if (targetRole) {
+        let speakingParticipant: any = namedParticipant || null;
+
+        if (!speakingParticipant && targetRole) {
           // Se o usuário direcionou a fala para um papel:
           speakingParticipant = aiParticipants.find(p => p.role === targetRole);
           if (!speakingParticipant && isSTF && targetRole === 'ministro') {
-            speakingParticipant = aiParticipants.find(p => p.role === 'ministro');
+            speakingParticipant = pickRotatingParticipant(
+              aiParticipants.filter(p => p.role === 'ministro'),
+              messageHistory,
+            );
           }
         }
 
@@ -2055,8 +2352,10 @@ Decida AGORA:`;
         if (!speakingParticipant) {
           if (isSTF) {
             // No STF: se o usuário é ministro, outro ministro da corte (ou PGR/tribuna) responde
-            const outroMinistro = aiParticipants.find(p => p.role === 'ministro');
-            speakingParticipant = outroMinistro || aiParticipants[0];
+            speakingParticipant = pickRotatingParticipant(
+              aiParticipants.filter(p => p.role === 'ministro'),
+              messageHistory,
+            ) || aiParticipants[0];
           } else if (session.userRole === 'juiz') {
             // Se o usuário é o Juiz, a resposta vem do Promotor ou da Defesa
             const promotor = aiParticipants.find(p => p.role === 'promotor');
@@ -2259,7 +2558,7 @@ ${nextRole === 'jurado' ? `**JURADO POPULAR:**
    - O participante controlado pelo usuário é: "${userParticipantName}" (${session.userRole.toUpperCase()}).
    - NUNCA se refira a ele como "Usuário Local" ou "Usuário". Trate-o com o devido decoro pelo seu nome formal: "${userParticipantName}".
 
-Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAMENTE à última mensagem. Lembre-se: APENAS SUA FALA, NÃO fale por outros personagens:`;
+Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAMENTE à última mensagem. Lembre-se: APENAS SUA FALA, NÃO fale por outros personagens:${isSTF ? `\n\n${stfVotingDirective}` : ''}`;
 
         const aiResponse = await invokeLLM({
           messages: [
@@ -2273,13 +2572,24 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
         const aiContent = sanitizeAIResponse(rawAiContent, session.userRole, userParticipantName);
 
         // Salvar resposta da IA
-        await createBroadcastMessage({
+        const aiMessageId = await createBroadcastMessage({
           sessionId: input.sessionId,
           role: nextRole,
           senderName: speakerName,
           content: aiContent,
           isAI: true,
         });
+
+        // Voto computado no instante em que o ministro se manifesta.
+        if (isSTF && nextRole === 'ministro') {
+          const aiVote = createSTFVoteFromSpeech({
+            speech: aiContent,
+            participant: speakingParticipant as any,
+            messageId: aiMessageId,
+            relatorPosition: stfRelatorPosition,
+          });
+          if (aiVote) await db.appendSTFVote(input.sessionId, aiVote);
+        }
 
         // SISTEMA DE MÚLTIPLAS RESPOSTAS: Se a IA fez pergunta OU chamou outro personagem, gerar resposta automática
         const aiAskedQuestion = /\?\s*$/.test(aiContent.trim()) || 
@@ -2319,6 +2629,9 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
             else if (aiContentLower.includes('réu')) questionTarget = 'reu';
             else if (aiContentLower.includes('vítima')) questionTarget = 'vitima';
             else if (aiContentLower.includes('jurado')) questionTarget = 'jurado';
+            else if (aiContentLower.includes('pgr') || aiContentLower.includes('procurador-geral') || aiContentLower.includes('ministério público')) questionTarget = 'promotor';
+            else if (aiContentLower.includes('agu') || aiContentLower.includes('advocacia-geral')) questionTarget = 'assistente_acusacao';
+            else if (aiContentLower.includes('ministro') || aiContentLower.includes('ministra') || aiContentLower.includes('colega')) questionTarget = 'ministro';
             // Fallbacks genéricos (apenas se não encontrou acima)
             else if (aiContentLower.includes('defensor')) questionTarget = 'defensor_publico';
             else if (aiContentLower.includes('assistente')) questionTarget = 'assistente_acusacao';
@@ -2334,6 +2647,9 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
           else if (aiContentLower.includes('réu')) questionTarget = 'reu';
           else if (aiContentLower.includes('vítima')) questionTarget = 'vitima';
           else if (aiContentLower.includes('jurado')) questionTarget = 'jurado';
+          else if (aiContentLower.includes('pgr') || aiContentLower.includes('procurador-geral') || aiContentLower.includes('ministério público')) questionTarget = 'promotor';
+          else if (aiContentLower.includes('agu') || aiContentLower.includes('advocacia-geral')) questionTarget = 'assistente_acusacao';
+          else if (aiContentLower.includes('ministro') || aiContentLower.includes('ministra') || aiContentLower.includes('colega')) questionTarget = 'ministro';
           // Fallbacks genéricos (apenas se não encontrou acima)
           else if (aiContentLower.includes('defensor')) questionTarget = 'defensor_publico';
           else if (aiContentLower.includes('assistente')) questionTarget = 'assistente_acusacao';
@@ -2342,50 +2658,40 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
           
           // VERIFICAÇÃO CRÍTICA: NUNCA responder pelo usuário!
           console.log(`[DEBUG] questionTarget: ${questionTarget}, session.userRole: ${session.userRole}`);
-          
-          // Se a pergunta foi feita para o usuário, NÃO gerar resposta automática
-          if (questionTarget === session.userRole) {
-            console.log(`[DEBUG] Pergunta é para o usuário (${session.userRole}), NÃO gerando resposta automática`);
-            return {
-              role: nextRole,
-              content: aiContent,
-            };
+
+          // No STF toda fala menciona "ministro" (que é a role do usuário).
+          // Usar essa palavra solta como critério bloqueava TODA resposta
+          // automática. O que importa é o DESTINATÁRIO, identificado pelo nome.
+          const namedAIResponder = resolveParticipantByName(aiContent, participants, {
+            onlyAI: true,
+            excludeNames: [speakerName],
+          }) as any;
+          const namedUserResponder = userParticipant
+            ? (resolveParticipantByName(aiContent, [userParticipant as any]) as any)
+            : null;
+
+          let targetParticipant: any = namedAIResponder;
+
+          if (!targetParticipant && !namedUserResponder && questionTarget) {
+            const byRole = participants.filter(
+              p => p.role === questionTarget && !p.isUser && p.name !== speakerName,
+            );
+            targetParticipant = isSTF && questionTarget === "ministro"
+              ? pickRotatingParticipant(byRole, messageHistory)
+              : byRole[0];
           }
-          
-          // Normalizar para lowercase para comparação segura
-          const normalizedTarget = questionTarget?.toLowerCase();
-          const normalizedUserRole = session.userRole?.toLowerCase();
-          
-          // SEGURANÇA TRIPLA: Verificar de múltiplas formas se o papel do usuário está sendo mencionado
-          const userRoleMentioned = aiContentLower.includes(normalizedUserRole?.replace('_', ' ') || '');
-          
-          // Mapeamento de papéis para todas as variações possíveis de menção
-          const roleVariations: Record<string, string[]> = {
-            'assistente_acusacao': ['assistente de acusação', 'assistente da acusação', 'assistente'],
-            'defensor_publico': ['defensor público', 'defensor', 'defensoria'],
-            'advogado_defesa': ['advogado de defesa', 'advogado da defesa', 'advogado', 'defesa'],
-            'promotor': ['promotor', 'promotoria', 'ministério público'],
-            'testemunha': ['testemunha'],
-            'perito': ['perito', 'perícia', 'expert'],
-            'juiz': ['juiz', 'juiza', 'meritiss', 'excelência'],
-            'reu': ['réu', 'acusado', 'ré'],
-            'vitima': ['vítima', 'ofendido', 'ofendida'],
-            'jurado': ['jurado', 'jurada', 'júri']
-          };
-          
-          // Verificar se QUALQUER variação do papel do usuário foi mencionada
-          const userRoleVariations = roleVariations[normalizedUserRole || ''] || [];
-          const userRoleMentionedVariation = userRoleVariations.some(variation => aiContentLower.includes(variation));
-          
-          console.log(`[DEBUG] userRoleMentioned: ${userRoleMentioned}, userRoleMentionedVariation: ${userRoleMentionedVariation}`);
-          
-          // Se o alvo da pergunta NÃO é o usuário E o papel do usuário não foi mencionado de NENHUMA forma, gerar resposta automática
-          // VERIFICAÇÃO EXTRA: Garantir que questionTarget existe e não é o papel do usuário
-          if (questionTarget && questionTarget !== session.userRole && normalizedTarget !== normalizedUserRole && !userRoleMentioned && !userRoleMentionedVariation) {
-            console.log(`[DEBUG] Gerando resposta automática para ${questionTarget} (não é o usuário)`);
-            const targetParticipant = participants.find(p => p.role === questionTarget && !p.isUser);
-            
-            if (targetParticipant) {
+
+          const addressedToUser =
+            (!targetParticipant && Boolean(namedUserResponder)) ||
+            (!targetParticipant && questionTarget === session.userRole);
+
+          if (addressedToUser) {
+            console.log(`[DEBUG] Pergunta é para o usuário (${session.userRole}), NÃO gerando resposta automática`);
+            return { role: nextRole, content: aiContent };
+          }
+
+          if (targetParticipant) {
+            console.log(`[DEBUG] Gerando resposta automática para ${targetParticipant.name} (${targetParticipant.role})`);
               console.log(`[DEBUG] Participante encontrado: ${targetParticipant.name} (${targetParticipant.role})`);
               // Atualizar histórico com a mensagem da IA que acabou de ser salva
               const updatedHistory = await db.getSessionMessages(input.sessionId);
@@ -2394,9 +2700,9 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
                 .map(m => `**${m.role}**: ${m.content}`)
                 .join("\n\n");
               
-              console.log(`[DEBUG] Gerando resposta follow-up para ${questionTarget}`);
-              
-              const followUpPrompt = `Você está em um TRIBUNAL BRASILEIRO REAL participando de um julgamento AO VIVO. Você é **${targetParticipant.name}** atuando como **${questionTarget.toUpperCase()}** e acabou de receber uma PERGUNTA DIRETA.
+              console.log(`[DEBUG] Gerando resposta follow-up para ${targetParticipant.name} (${targetParticipant.role})`);
+
+              const followUpPrompt = `Você está em um TRIBUNAL BRASILEIRO REAL participando de um julgamento AO VIVO. Você é **${targetParticipant.name}** atuando como **${targetParticipant.role.toUpperCase()}** e acabou de receber uma PERGUNTA DIRETA.
 
 === INFORMAÇÕES DO CASO ===
 Título: ${trial.title}
@@ -2422,33 +2728,40 @@ RESPONDA DIRETAMENTE à pergunta mantendo sua PERSONALIDADE. Seja específico, m
 
 **IMPORTANTE:** Se a pergunta contém múltiplas perguntas numeradas (1., 2., 3., etc.), responda TODAS de uma vez no mesmo formato numerado.
 
-${questionTarget === 'advogado_defesa' || questionTarget === 'defensor_publico' ? 'Como ADVOGADO/DEFENSOR, defenda seu cliente. Se sua personalidade indica que você é inexperiente ou pode errar, COMETA ERROS REALISTAS (cite lei errada, esqueça argumento, use estratégia fraca).' : ''}
-${questionTarget === 'promotor' || questionTarget === 'assistente_acusacao' ? 'Como PROMOTOR/ASSISTENTE, acuse com base em provas. Se sua personalidade indica rigidez excessiva ou inexperiencia, demonstre isso.' : ''}
-${questionTarget === 'testemunha' ? 'Como TESTEMUNHA, responda de acordo com sua personalidade. Se é nervoso, gagueje ou confunda fatos. Se é evasivo, evite responder diretamente. Se é detalhista, dê muitos detalhes.' : ''}
-${questionTarget === 'perito' ? 'Como PERITO, apresente análise técnica. Se sua personalidade indica linguagem complicada, use termos técnicos demais. Se é inseguro, demonstre dúvidas.' : ''}
-${questionTarget === 'reu' ? 'Como RÉU, defenda-se de acordo com sua personalidade. Se é arrependido, demonstre. Se é defensivo, negue tudo. Você pode MUDAR DE OPINIÃO durante o julgamento.' : ''}
-${questionTarget === 'vitima' ? 'Como VÍTIMA, relate os fatos de acordo com sua personalidade. Se é emocional, demonstre emoção. Se é frio, seja objetivo. Você pode mudar de posição durante a audiência.' : ''}
+${targetParticipant.role === 'advogado_defesa' || targetParticipant.role === 'defensor_publico' ? 'Como ADVOGADO/DEFENSOR, defenda seu cliente. Se sua personalidade indica que você é inexperiente ou pode errar, COMETA ERROS REALISTAS (cite lei errada, esqueça argumento, use estratégia fraca).' : ''}
+${targetParticipant.role === 'promotor' || targetParticipant.role === 'assistente_acusacao' ? 'Como PROMOTOR/ASSISTENTE, acuse com base em provas. Se sua personalidade indica rigidez excessiva ou inexperiencia, demonstre isso.' : ''}
+${targetParticipant.role === 'testemunha' ? 'Como TESTEMUNHA, responda de acordo com sua personalidade. Se é nervoso, gagueje ou confunda fatos. Se é evasivo, evite responder diretamente. Se é detalhista, dê muitos detalhes.' : ''}
+${targetParticipant.role === 'perito' ? 'Como PERITO, apresente análise técnica. Se sua personalidade indica linguagem complicada, use termos técnicos demais. Se é inseguro, demonstre dúvidas.' : ''}
+${targetParticipant.role === 'reu' ? 'Como RÉU, defenda-se de acordo com sua personalidade. Se é arrependido, demonstre. Se é defensivo, negue tudo. Você pode MUDAR DE OPINIÃO durante o julgamento.' : ''}
+${targetParticipant.role === 'vitima' ? 'Como VÍTIMA, relate os fatos de acordo com sua personalidade. Se é emocional, demonstre emoção. Se é frio, seja objetivo. Você pode mudar de posição durante a audiência.' : ''}
 
 Responda AGORA:`;
               
               const followUpResponse = await invokeLLM({
                 messages: [
-                  { role: "system", content: `Você é um ${questionTarget} experiente em um tribunal brasileiro.` },
+                  { role: "system", content: `Você é ${targetParticipant.name}, participante experiente em um tribunal brasileiro.` },
                   { role: "user", content: followUpPrompt }
                 ],
               });
-              
-              const followUpContent = followUpResponse.choices[0].message.content;
-              if (typeof followUpContent === 'string') {
+
+              const followUpContentRaw = followUpResponse.choices[0].message.content;
+              const followUpContent = Array.isArray(followUpContentRaw)
+                ? followUpContentRaw
+                    .filter((item: any) => item?.type === "text")
+                    .map((item: any) => item?.text ?? "")
+                    .join("\n")
+                : followUpContentRaw;
+              if (typeof followUpContent === 'string' && followUpContent.trim()) {
                 await createBroadcastMessage({
                   sessionId: input.sessionId,
-                  role: questionTarget,
+                  role: targetParticipant.role,
+                  senderName: targetParticipant.name,
                   content: followUpContent,
                   isAI: true,
                 });
-                
+
                 // SISTEMA DE DETECÇÃO DE CONTRADIÇÕES: Se testemunha respondeu, verificar contradições
-                if (questionTarget === 'testemunha') {
+                if (targetParticipant.role === 'testemunha') {
                   const allMessages = await db.getSessionMessages(input.sessionId);
                   const witnessMessages = allMessages.filter(m => m.role === 'testemunha' && m.isAI);
                   
@@ -2535,8 +2848,28 @@ Responda AGORA:`;
             } else {
               console.log(`[DEBUG] Participante ${questionTarget} não encontrado ou é o usuário`);
             }
-          } else {
-            console.log(`[DEBUG] Pergunta é para o usuário (${session.userRole}), NÃO gerando resposta automática`);
+        }
+
+        // Fechamento pelo Presidente: a pedido do Relator (ou com todos os
+        // votos computados), ele profere a proclamação — nunca o usuário.
+        if (isSTF) {
+          const freshSession = await db.getSessionById(input.sessionId);
+          const freshMessages = await db.getSessionMessages(input.sessionId);
+          const freshStoredVotes = await db.getSTFVotes(input.sessionId);
+          const freshVotes = collectSTFVotes(freshMessages as any, participants as any, freshStoredVotes as any);
+          const freshTally = tallySTFVotes(freshVotes);
+          const presidencyNow = stfPresidencyOf(participants as any);
+          const stageNow = stfStageOf(freshMessages as any, presidencyNow);
+          const requested = stfProclamationRequested(freshMessages as any);
+          const shouldAutoProclaim =
+            freshSession?.status !== "concluido" &&
+            stageNow === "votacao" &&
+            ((freshTally.podeProclamar &&
+              (freshTally.total >= STF_TOTAL_SEATS || requested)) ||
+              (requested && freshTally.majorityReached));
+
+          if (shouldAutoProclaim) {
+            return await runSTFProclamation(input.sessionId);
           }
         }
 
@@ -2558,7 +2891,7 @@ Responda AGORA:`;
       }),
 
     // Apuração provisória do Plenário do STF. Somente leitura: a proclamação
-    // definitiva (que gera o acórdão) continua em `message.proclamar`.
+    // definitiva é da Presidência (`runSTFProclamation`), nunca do Relator.
     stfTally: protectedProcedure
       .input(z.object({ sessionId: z.number() }))
       .query(async ({ ctx, input }) => {
@@ -2575,18 +2908,37 @@ Responda AGORA:`;
             tally: tallySTFVotes([]),
             totalSeats: 0,
             majority: 0,
+            labels: stfResultLabels(stfDecisionKind(trial || {})),
+            stage: "relatorio" as const,
+            stageLabel: "Relatório e abertura",
+            userIsPresident: false,
+            presidentName: null,
           };
         }
 
         const participants = await db.getSessionParticipants(input.sessionId);
         const messages = await db.getSessionMessages(input.sessionId);
-        const votes = collectSTFVotes(messages as any, participants as any);
+        const storedVotes = await db.getSTFVotes(input.sessionId);
+        const votes = collectSTFVotes(messages as any, participants as any, storedVotes as any);
+        const presidency = stfPresidencyOf(participants as any);
+        const stage = stfStageOf(messages as any, presidency);
 
         return {
           votes,
           tally: tallySTFVotes(votes),
           totalSeats: STF_TOTAL_SEATS,
           majority: STF_MAJORITY,
+          labels: stfResultLabels(stfDecisionKind(trial!)),
+          stage,
+          stageLabel: ({
+            relatorio: "Relatório e abertura",
+            sustentacoes: "Sustentações das partes e do Ministério Público",
+            debate: "Debate entre os ministros",
+            votacao: "Votação",
+          } as const)[stage],
+          userIsPresident: presidency.userIsPresident,
+          presidentName: presidency.presidentName,
+          relatorName: participants.find(p => p.isUser && p.role === "ministro")?.name || "Ministro Relator",
         };
       }),
 
@@ -2687,6 +3039,35 @@ Responda AGORA:`;
           throw new Error("Nenhum participante de IA encontrado nesta sessão.");
         }
 
+        // Placar em tempo real respeitando o rito: debate primeiro; só exige
+        // voto explícito depois que a votação for aberta.
+        let stfVotingDirective = "";
+        let stfRelatorPosition: STFPosition | undefined;
+        if (isSTF) {
+          const storedVotesNow = await db.getSTFVotes(input.sessionId);
+          const votesNow = collectSTFVotes(
+            messageHistory as any,
+            participants as any,
+            storedVotesNow as any,
+          );
+          const tallyNow = tallySTFVotes(votesNow);
+          const relatorNameNow =
+            participants.find(p => p.isUser && p.role === "ministro")?.name ||
+            "Ministro Relator";
+          stfRelatorPosition = votesNow.find(v => v.ministerName === relatorNameNow)?.position;
+          const presidencyNow = stfPresidencyOf(participants as any);
+          stfVotingDirective = buildSTFVotingDirective({
+            votes: votesNow,
+            tally: tallyNow,
+            relatorName: relatorNameNow,
+            labels: stfResultLabels(stfDecisionKind(trial)),
+            stage: stfStageOf(messageHistory as any, presidencyNow),
+            votingRequested: stfVotingRequested(messageHistory as any),
+            proclamationRequested: stfProclamationRequested(messageHistory as any),
+            presidentName: presidencyNow.presidentName,
+          });
+        }
+
         const directorPrompt = buildHearingDirectorPrompt({
           trial,
           participants,
@@ -2695,7 +3076,7 @@ Responda AGORA:`;
           userRole: session.userRole,
           userName: userParticipant?.name || "Usuário",
           instancia: session.instancia,
-        });
+        }) + (isSTF ? `\n\n${stfVotingDirective}` : "");
 
         // Calculado antes da decisão: quando o julgamento vai ser concluído,
         // a sentença final exige o prompt próprio e o fluxo clássico (2 chamadas).
@@ -2832,10 +3213,33 @@ Responda AGORA:`;
           ? (directorDecision.targetRole || directorDecision.speakerRole)
           : (directorDecision.speakerRole || directorDecision.targetRole);
 
+        // O Diretor unificado escolhe uma PESSOA (speakerName), não apenas um
+        // papel. No STF dez ministros têm a mesma role: selecionar só pelo papel
+        // fazia sempre o primeiro ministro falar e a fala já gerada para o
+        // ministro escolhido era descartada — daí o "ministro falando sozinho".
+        const unifiedSpeakerName = String(unified?.speakerName || "").trim();
+        const normalizeForMatch = (value: string) =>
+          String(value).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+
+        const namedFromSpeech = unifiedSpeakerName
+          ? (resolveParticipantByName(unifiedSpeakerName, participants, { onlyAI: true }) ||
+             aiParticipants.find(p => {
+               const participantName = normalizeForMatch(p.name || "");
+               const target = normalizeForMatch(unifiedSpeakerName);
+               return participantName.includes(target) || target.includes(participantName);
+             }))
+          : resolveParticipantByName(String(directorDecision.content || ""), participants, {
+              onlyAI: true,
+            });
+
         // Verificar se a palavra foi expressamente concedida ao usuário humano:
-        const userExplicitlyTargeted = directorDecision.action === "passar_palavra" && (
-          candidateTarget === "usuario" ||
-          (userParticipant && candidateTarget === userParticipant.name)
+        const userExplicitlyTargeted = (
+          directorDecision.action === "passar_palavra" &&
+          (candidateTarget === "usuario" ||
+            (userParticipant && candidateTarget === userParticipant.name))
+        ) || Boolean(
+          unifiedSpeakerName && userParticipant &&
+          normalizeForMatch(unifiedSpeakerName) === normalizeForMatch(userParticipant.name),
         );
 
         if (userExplicitlyTargeted) {
@@ -2848,17 +3252,21 @@ Responda AGORA:`;
           };
         }
 
-        // Selecionar o participante de IA que se manifestará:
-        let speakingParticipant: any = null;
+        // Selecionar o participante de IA que se manifestará, priorizando o nome:
+        let speakingParticipant: any = (namedFromSpeech as any) || null;
 
-        if (candidateTarget && candidateTarget !== "usuario") {
-          // Busca participante de IA pelo papel
-          speakingParticipant = aiParticipants.find(p => p.role === candidateTarget);
-          // Ou pelo nome
+        if (!speakingParticipant && candidateTarget && candidateTarget !== "usuario") {
+          // O Diretor clássico escreve o alvo no texto ("Passo a palavra ao
+          // Ministro Tiago Nogueira"). Tente esse nome antes do papel.
+          speakingParticipant = (resolveParticipantByName(candidateTarget, participants, {
+            onlyAI: true,
+          }) as any) || null;
+
           if (!speakingParticipant) {
-            speakingParticipant = aiParticipants.find(p =>
-              p.name.toLowerCase().includes(candidateTarget.toLowerCase())
-            );
+            const byRole = aiParticipants.filter(p => p.role === candidateTarget);
+            speakingParticipant = isSTF && candidateTarget === "ministro"
+              ? pickRotatingParticipant(byRole, messageHistory)
+              : byRole[0];
           }
         }
 
@@ -2894,13 +3302,17 @@ Responda AGORA:`;
         // fala nova para não atribuir a pessoa errada o texto produzido.
         let unifiedSpeech: string | null = null;
         if (unified) {
+          const unifiedName = normalizeForMatch(unified.speakerName || "");
+          const selectedName = normalizeForMatch(speakerName);
           const matches = unified.speakerName
-            ? unified.speakerName === speakerName
+            ? unifiedName === selectedName ||
+              selectedName.includes(unifiedName) ||
+              unifiedName.includes(selectedName)
             : unified.decision.speakerRole === nextRole;
           if (matches) {
             unifiedSpeech = unified.speech;
           } else {
-            console.warn("[continuar] Fala unificada descartada (personagem divergente); gerando fala separada.");
+            console.warn(`[continuar] Fala unificada descartada: Diretor escolheu "${unified.speakerName}" mas o orador selecionado foi "${speakerName}". Gerando fala separada.`);
           }
         }
 
@@ -2931,7 +3343,7 @@ Responda AGORA:`;
         
         if (shouldConclude && nextRole === 'juiz' && !isSTF) {
           // GERAR DECISÃO FINAL COMPLETA (somente 1ª instância; no STF a
-          // proclamação é feita pela mutation message.proclamar)
+          // proclamação é feita pela Presidência via runSTFProclamation)
           aiPrompt = `Você é o JUIZ **${speakerName}** em um tribunal brasileiro e chegou o momento de PROFERIR A SENTENÇA FINAL.
 
 === INFORMAÇÕES DO CASO ===
@@ -3011,7 +3423,8 @@ ${isSTF ? `**PLENÁRIO DO STF — IGNORE INSTRUÇÕES DE 1ª INSTÂNCIA:**
 - Nunca fale em réu, testemunha, juiz, sentença ou apelação. Use procedência/improcedência, acórdão, tese e modulação de efeitos.
 - Ministro: voto condutor ou divergência, com apoio na CF/88; pode pedir aparte ou vista. PGR, AGU e advogado da tribuna usam seus cargos constitucionais corretos.
 - Ao votar, marque [VOTO] ou [DIVERGÊNCIA] e diga explicitamente "procedente" ou "improcedente".
-- A proclamação formal do resultado é feita pelo Presidente em comando separado; não a simule aqui.
+- A proclamação formal do resultado é proferida automaticamente pelo Presidente quando a votação se encerra com maioria; não a simule nesta fala.
+${stfVotingDirective}
 ` : ''}
 Analise o histórico acima e identifique o que deve acontecer agora:
 ✅ Se alguém fez uma PERGUNTA para você → RESPONDA diretamente
@@ -3088,6 +3501,7 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}). Lembre-se: APENA
             speech: aiContent,
             participant: speaker as any,
             messageId: createdMessageId,
+            relatorPosition: stfRelatorPosition,
           });
           if (structuredVote) await db.appendSTFVote(input.sessionId, structuredVote);
         }
@@ -3097,14 +3511,39 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}). Lembre-se: APENA
           await db.updateSessionStatus(input.sessionId, 'concluido', aiContent);
         }
 
+        // Encerramento automático pelo Presidente: ele, e não o Relator,
+        // profere a proclamação quando a votação foi aberta e a maioria se
+        // formou sem vista. O pedido do Relator apenas autoriza o fechamento.
+        if (isSTF) {
+          const freshSession = await db.getSessionById(input.sessionId);
+          const freshMessages = await db.getSessionMessages(input.sessionId);
+          const freshStoredVotes = await db.getSTFVotes(input.sessionId);
+          const freshVotes = collectSTFVotes(freshMessages as any, participants as any, freshStoredVotes as any);
+          const freshTally = tallySTFVotes(freshVotes);
+          const presidencyNow = stfPresidencyOf(participants as any);
+          const stageNow = stfStageOf(freshMessages as any, presidencyNow);
+          const requested = stfProclamationRequested(freshMessages as any);
+          const shouldAutoProclaim =
+            freshSession?.status !== "concluido" &&
+            stageNow === "votacao" &&
+            ((freshTally.podeProclamar &&
+              (freshTally.total >= STF_TOTAL_SEATS || requested)) ||
+              (requested && freshTally.majorityReached));
+
+          if (shouldAutoProclaim) {
+            return await runSTFProclamation(input.sessionId);
+          }
+        }
+
         return {
           role: nextRole,
           content: aiContent,
         };
       }),
 
-    // Proclamação do resultado no STF: apura os votos dos 11 ministros e gera
-    // o acórdão (com tese e modulação, quando cabíveis), proferido pelo Presidente.
+    // Proclamação do acórdão: ato PRIVATIVO da Presidência do Plenário. O
+    // Relator (papel atual do usuário) pode apenas pedir a proclamação; quem a
+    // profere é a IA Presidente, inclusive no fechamento automático do `continuar`.
     proclamar: protectedProcedure
       .input(z.object({ sessionId: z.number() }))
       .mutation(async ({ ctx, input }) => {
@@ -3112,144 +3551,13 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}). Lembre-se: APENA
         if (!session) throw new Error("Sessão não encontrada");
         if (session.userId !== ctx.user.id) throw new Error("Acesso negado");
 
-        const trial = await db.getTrialById(session.trialId);
-        if (!trial) throw new Error("Caso não encontrado");
-        const isSTF = trial.area === "stf_constitucional" ||
-          session.userRole === "ministro" || session.instancia === "terceira";
-        if (!isSTF) throw new Error("A proclamação é exclusiva do Plenário do STF");
-
         const participants = await db.getSessionParticipants(input.sessionId);
-        const messages = await db.getSessionMessages(input.sessionId);
-        const realMessages = messages.filter(m => m.role !== "sistema");
-        if (realMessages.length < 3) {
-          throw new Error("Ainda não houve debate suficiente para proclamar o resultado");
+        const presidency = stfPresidencyOf(participants as any);
+        if (!presidency.userIsPresident) {
+          throw new Error("A proclamação do acórdão é ato privativo do Presidente do Supremo Tribunal Federal. Solicite a proclamação ao Presidente.");
         }
 
-        const storedVotes = await db.getSTFVotes(input.sessionId);
-        const votes = collectSTFVotes(messages as any, participants as any, storedVotes as any);
-        const tally = tallySTFVotes(votes);
-        const aiMinisters = participants.filter(p => !p.isUser && p.role === "ministro");
-        const presidente = findSTFOffice(aiMinisters, "presidente") || aiMinisters[0];
-        const presidenteName = presidente?.name || "Ministro Presidente";
-        const relator = participants.find(p => p.isUser && p.role === "ministro") ||
-          findSTFOffice(participants as any, "relator", true);
-        const relatorName = relator?.name || "Ministro Relator";
-
-        const votesText = votes.length
-          ? votes.map(v =>
-              `- ${v.ministerName}${v.isUser ? " (USUÁRIO)" : ""} [${v.office || "ministro"}]: ${v.position} [${v.origin}]` +
-              `${v.divergencia ? " — divergência" : ""}${v.vista ? " — pediu vista" : ""}` +
-              `${v.tese ? `\n  Tese: ${v.tese}` : ""}`
-            ).join("\n")
-          : "- Nenhum voto marcado explicitamente; apurar pela manifestação das falas.";
-
-        const conversationContext = realMessages
-          .map(m => `**${m.senderName || m.role} (${m.role})**: ${m.content}`)
-          .join("\n\n");
-
-        const prompt = `Você é **${presidenteName}**, Presidente do Supremo Tribunal Federal. Chegou o momento de PROCLAMAR O RESULTADO do julgamento em Sessão Plenária.
-
-=== CASO ===
-${trial.title}
-Área: ${trial.area}
-${trial.description}
-Fundamentação: ${trial.legalBasis}
-Jurisprudência: ${trial.jurisprudence}
-
-=== PLENÁRIO ===
-${STF_TOTAL_SEATS} ministros. Relator: ${relatorName} (controlado pelo usuário). Presidente: você (${presidenteName}).
-Maioria necessária: ${STF_MAJORITY} votos.
-
-=== APURAÇÃO DOS VOTOS ===
-${votesText}
-Total apurado: ${tally.total}. Procedente: ${tally.procedente}. Improcedente: ${tally.improcedente}. Parcial: ${tally.parcial}. Indefinido: ${tally.indefinido}.
-Maioria atingida: ${tally.majorityReached ? "SIM" : "NÃO"}.
-
-=== HISTÓRICO DO JULGAMENTO ===
-${conversationContext}
-
-=== SUA MISSÃO ===
-Fale APENAS como o Presidente, em primeira pessoa, com solemnidade regimental. Estruture a proclamação:
-
-1. **RELATÓRIO**: síntese do caso e da controvérsia constitucional, com referência ao Relator ${relatorName}.
-2. **VOTAÇÃO**: relacione os votos apurados, identificando quem acompanhou o relator e quem divergiu. Respeite a apuração acima — não invente votos nem números diferentes.
-3. **TESE**: se cabível (controle concentrado ou RE com repercussão geral), fixe a tese de forma clara e objetiva.
-4. **MODULAÇÃO DE EFEITOS**: se a decisão comportar, indique expressamente a modulação (ou diga que não há modulação).
-5. **DISPOSITIVO E PROCLAMAÇÃO**: declare o resultado por maioria, com o dispositivo (procedência/improcedência, com ou sem modulação) e o nome do acórdão.
-
-Se a maioria NÃO tiver sido atingida, diga explicitamente que não se formou maioria e que o julgamento prossegue — não declare decisão final.
-
-NUNCA escreva falas de outros ministros. NUNCA use termos de 1ª instância (réu, sentença, apelação, júri). Use linguagem do art. 102 da CF/88 e do regimento do STF.
-
-Proclame:`;
-
-        const response = await invokeLLM({
-          messages: [
-            {
-              role: "system",
-              content: `Você é o Presidente do Supremo Tribunal Federal proclamando o resultado de um julgamento colegiado. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}`,
-            },
-            { role: "user", content: prompt },
-          ],
-        });
-
-        const rawContent = response.choices[0]?.message?.content;
-        if (typeof rawContent !== "string") throw new Error("Resposta inválida da IA na proclamação");
-        const userParticipantName = participants.find(p => p.isUser)?.name || "Usuário";
-        const content = sanitizeAIResponse(rawContent, session.userRole, userParticipantName);
-
-        const created = await createBroadcastMessage({
-          sessionId: input.sessionId,
-          role: "ministro",
-          senderName: presidenteName,
-          content,
-          isAI: true,
-        });
-
-        const verdict = tally.majorityReached
-          ? tally.winningPosition === "procedente"
-            ? "procedente"
-            : tally.winningPosition === "improcedente"
-              ? "improcedente"
-              : "parcialmente_procedente"
-          : undefined;
-
-        const vencedores = votes.filter(v => v.position === tally.winningPosition);
-        const teseVencedora = vencedores.find(v => v.tese)?.tese || vencedores[0]?.excerpt || null;
-
-        if (tally.majorityReached) {
-          await db.updateSessionDecision(
-            input.sessionId,
-            JSON.stringify({
-              veredicto: verdict,
-              sentencaFundamentada: content,
-              votos: votes.map(v => ({
-                ministro: v.ministerName,
-                cargo: v.office || "ministro",
-                posicao: v.position,
-                origem: v.origin,
-                tese: v.tese || null,
-                vista: Boolean(v.vista),
-                divergencia: Boolean(v.divergencia),
-              })),
-              teseVencedora,
-              apuracao: tally,
-              tipo: "acordao_stf",
-            }),
-            "concluido",
-          );
-        }
-
-        return {
-          role: "ministro",
-          content,
-          messageId: created.id,
-          votes,
-          tally,
-          teseVencedora,
-          concluded: tally.majorityReached,
-          presidenteName,
-        };
+        return await runSTFProclamation(input.sessionId);
       }),
   }),
 

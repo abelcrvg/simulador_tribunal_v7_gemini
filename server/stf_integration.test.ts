@@ -325,7 +325,7 @@ describe("🏛️ Fluxo STF — Integração Completa via tRPC", () => {
   }, 10000);
 
   // ----------------------------------------------------------
-  it("8. Deve apurar maioria de 6 votos e proclamar o acórdão", async () => {
+  it("8. Relator não proclama: maioria formada, a Presidência proclama a pedido", async () => {
     const db = await import("./db");
     const ministers = (await db.getSessionParticipants(sessionId))
       .filter(p => p.role === "ministro");
@@ -343,7 +343,20 @@ describe("🏛️ Fluxo STF — Integração Completa via tRPC", () => {
 
     const { ctx } = createSTFContext();
     const caller = appRouter.createCaller(ctx);
-    const result: any = await caller.message.proclamar({ sessionId });
+
+    // O usuário é o Relator: o comando direto de proclamação é privativo da Presidência.
+    await expect(caller.message.proclamar({ sessionId })).rejects.toThrow(/privativo do Presidente/i);
+
+    // O requerimento do Relator autoriza a Presidência a encerrar e proclamar.
+    await db.createMessage({
+      sessionId,
+      role: "ministro",
+      senderName: "Ministro Relator",
+      content: "[PEDIDO DE PROCLAMAÇÃO]: Senhor Presidente, formada a maioria, solicito a proclamação do acórdão.",
+      isAI: false,
+    });
+
+    const result: any = await caller.message.continuar({ sessionId });
 
     expect(result.concluded).toBe(true);
     expect(result.tally.total).toBeGreaterThanOrEqual(6);
@@ -358,7 +371,68 @@ describe("🏛️ Fluxo STF — Integração Completa via tRPC", () => {
   }, 15000);
 
   // ----------------------------------------------------------
-  it("9. Cria o plenário completo mesmo se a IA falhar ao gerar personagens", async () => {
+  it("9. Não proclama o acórdão enquanto houver pedido de vista pendente", async () => {
+    const db = await import("./db");
+    const { ctx } = createSTFContext();
+    const caller = appRouter.createCaller(ctx);
+
+    const created: any = await caller.session.create({
+      trialId,
+      userRole: "ministro",
+      userName: "Ministro Relator Vista",
+    });
+    const sid = created.id ?? created.sessionId;
+    expect(sid).toBeGreaterThan(0);
+
+    const ministers = (await db.getSessionParticipants(sid))
+      .filter(p => p.role === "ministro");
+    expect(ministers.length).toBe(11);
+
+    // Debate mínimo + maioria formada.
+    for (const minister of ministers.slice(0, 3)) {
+      await db.createMessage({
+        sessionId: sid,
+        role: "ministro",
+        senderName: minister.name,
+        content: `Manifestação inicial de ${minister.name} sobre a ADI 9999.`,
+        isAI: !minister.isUser,
+      });
+    }
+    for (const minister of ministers.slice(0, 6)) {
+      await db.createMessage({
+        sessionId: sid,
+        role: "ministro",
+        senderName: minister.name,
+        content: "[VOTO]: Voto pela PROCEDÊNCIA da ADI 9999.",
+        isAI: !minister.isUser,
+      });
+    }
+
+    // Vista suspende o julgamento mesmo com maioria já formada.
+    await db.createMessage({
+      sessionId: sid,
+      role: "ministro",
+      senderName: ministers[7].name,
+      content: "[VISTA]: Peço vista dos autos para exame mais aprofundado.",
+      isAI: true,
+    });
+    await db.createMessage({
+      sessionId: sid,
+      role: "ministro",
+      senderName: "Ministro Relator Vista",
+      content: "[PEDIDO DE PROCLAMAÇÃO]: Senhor Presidente, solicito a proclamação.",
+      isAI: false,
+    });
+
+    // Mesmo o fechamento automático pela Presidência fica bloqueado pela vista.
+    await expect(caller.message.continuar({ sessionId: sid })).rejects.toThrow(/vista pendente/i);
+
+    const sessao = await db.getSessionById(sid);
+    expect(sessao?.status).not.toBe("concluido");
+  }, 15000);
+
+  // ----------------------------------------------------------
+  it("10. Cria o plenário completo mesmo se a IA falhar ao gerar personagens", async () => {
     vi.mocked(invokeLLM).mockImplementationOnce(async () => {
       throw new Error("IA indisponível");
     });
