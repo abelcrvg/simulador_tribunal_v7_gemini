@@ -46,6 +46,10 @@ import {
   PORTUGUESE_ONLY_INSTRUCTION,
   sanitizeAIResponse,
 } from "./ai/speech-sanitizer";
+import {
+  HISTORY_RULES,
+  formatHistoryForAI,
+} from "./ai/history-format";
 import { broadcastSessionMessage } from "./_core/message-events";
 import {
   buildUnifiedHearingPrompt,
@@ -1263,12 +1267,19 @@ function buildParticipantBehaviorContext(
 
   const factsContext = filterKnowledge(participant, trialFacts);
   const ownMessages = messageHistory
-    .filter(
-      (message: any) =>
-        participant?.role &&
-        message.role === participant.role &&
-        message.isAI === true
-    )
+    .filter((message: any) => {
+      if (message?.isAI !== true) return false;
+
+      // No STF, vários ministros de IA compartilham a mesma role. O nome é a
+      // fonte autoritativa; a role só serve para sessões antigas sem senderName.
+      const senderName = normalizeParticipantText(message?.senderName);
+      if (senderName) return senderName === participantName;
+
+      return (
+        !!participant?.role &&
+        normalizeParticipantText(message?.role) === role
+      );
+    })
     .slice(-8);
 
   const ownHistory =
@@ -1424,9 +1435,7 @@ async function runSTFProclamation(sessionId: number): Promise<STFProclamationRes
       ).join("\n")
     : "- Nenhum voto marcado explicitamente; apurar pela manifestação das falas.";
 
-  const conversationContext = realMessages
-    .map(m => `**${m.senderName || m.role} (${m.role})**: ${m.content}`)
-    .join("\n\n");
+  const conversationContext = formatHistoryForAI(realMessages);
 
   const prompt = `Você é **${presidenteName}**, Presidente do Supremo Tribunal Federal. Chegou o momento de PROCLAMAR O RESULTADO do julgamento em Sessão Plenária.
 
@@ -1802,7 +1811,7 @@ export const appRouter = router({
 
         // Construir contexto completo para análise
         const userParticipation = userMessages.map(m => m.content).join("\n\n");
-        const fullConversation = allMessages.map(m => `**${m.role}**: ${m.content}`).join("\n\n");
+        const fullConversation = formatHistoryForAI(allMessages);
 
         const feedbackPrompt = `Você é um PROFESSOR DE DIREITO EXPERIENTE analisando a performance de um aluno que atuou como **${session.userRole.toUpperCase()}** em um julgamento simulado.
 
@@ -1917,7 +1926,7 @@ Responda APENAS com o JSON, sem texto adicional:`;
         const juryVotes = await db.getJuryVotes(input.sessionId);
 
         // Construir contexto completo
-        const fullConversation = allMessages.map(m => `**${m.role}**: ${m.content}`).join("\n\n");
+        const fullConversation = formatHistoryForAI(allMessages);
         const evidencesList = evidences.map(e => {
           const confrontos = Array.isArray(e.confrontacoes)
             ? e.confrontacoes.map((c: any) => ` [${c.autor || "parte"}: ${c.texto}]`).join("")
@@ -2115,11 +2124,7 @@ FORMATO JSON:`;
           if (!trial) throw new Error("Caso não encontrado");
           
           const messageHistory = await db.getSessionMessages(input.sessionId);
-          const conversationContext = messageHistory
-            .filter(m => m.role !== "sistema")
-            .slice(-10) // Últimas 10 mensagens para contexto
-            .map(m => `**${m.role}**: ${m.content}`)
-            .join("\n\n");
+          const conversationContext = formatHistoryForAI(messageHistory, 10);
           
           const objectionPrompt = `Você é o JUIZ em um tribunal brasileiro. Um ${session.userRole === 'advogado_defesa' ? 'ADVOGADO DE DEFESA' : 'PROMOTOR'} acabou de fazer uma OBJEÇÃO durante o julgamento.
 
@@ -2374,11 +2379,8 @@ Decida AGORA:`;
         const nextRole: string = speakingParticipant.role;
         const speakerName = speakingParticipant.name || "Participante";
 
-        // Construir contexto para a IA
-        const conversationContext = messageHistory
-          .filter(m => m.role !== "sistema")
-          .map(m => `**${m.role}**: ${m.content}`)
-          .join("\n\n");
+        // Construir contexto para a IA com origem explícita de cada fala.
+        const conversationContext = formatHistoryForAI(messageHistory);
 
         // Analisar comportamento do usuário (APENAS desrespeito grave)
         const hasInappropriateLanguage = /\b(idiota|burro|imbecil|cala a boca|vai se foder|filho da puta|fdp|vsf)\b/.test(userMessage);
@@ -2429,8 +2431,17 @@ Jurisprudência: ${trial.jurisprudence}
 === HISTÓRICO COMPLETO DO JULGAMENTO ===
 ${conversationContext}
 
-=== ÚLTIMA MENSAGEM (${session.userRole.toUpperCase()}) ===
+${HISTORY_RULES}
+
+=== REAÇÃO OBRIGATÓRIA À ÚLTIMA FALA ===
+A última fala foi de ${userParticipantName} (${session.userRole.toUpperCase()}):
 "${input.content}"${behaviorNote}
+
+Responda PRIMEIRO ao conteúdo específico dessa fala.
+- Se ela tratou de autoridade, rito ou condução, responda a isso antes de qualquer mérito.
+- Se ela perguntou, respondeu, concordou, discordou ou provocou, reaja a esse ato concreto.
+- Não invente uma discussão de mérito que não foi levantada nem solte um discurso decorado do seu papel.
+- Leis, provas e jurisprudência entram apenas para responder ao que foi efetivamente dito.
 
 === SUA MISSÃO COMO ${nextRole.toUpperCase()} ===
 
@@ -2445,34 +2456,24 @@ ${isSTF ? `**SESSÃO PLENÁRIA DO STF — REGIMENTO E TERMINOLOGIA (IGNORE QUALQ
 - Ao votar, use [VOTO] ou [DIVERGÊNCIA] e diga explicitamente "procedente" ou "improcedente" para permitir a apuração da maioria.
 ` : ''}
 
-${!isSTF && nextRole === 'juiz' ? `**JUIZ - VOCE CONDUZ O JULGAMENTO COM RIGOR PROCESSUAL:**
-- Mantenha ordem e respeito no tribunal com AUTORIDADE
-- Verifique se quem esta falando eh o personagem CORRETO para este momento
-- Se alguem falar fora de vez ou violar regras processuais, REPREENDA imediatamente
-- Cite artigos especificos do CPP (Codigo de Processo Penal) ou NCPC (Novo Codigo de Processo Civil)
-- Questione argumentos fracos ou sem fundamentacao legal
-- Solicite esclarecimentos quando necessario
-- Conduza o julgamento em fases: abertura -> instrucao -> debates -> conclusao
-- Seja JUSTO e IMPARCIAL, mas FIRME na aplicacao das regras
-- Permita participacao legitima, mas REPREENDA violacoes processuais
-- Se testemunha citar leis: "Testemunha, o Sr. eh apenas testemunha! Cite apenas FATOS, nao leis."
-- Se perito fizer argumentacao juridica: "Perito, sua funcao eh TECNICA, nao juridica! Mantenha-se na sua area."` : ''}
+${!isSTF && nextRole === 'juiz' ? `**JUIZ — como você conduz**
+- Responda primeiro ao que acabou de ser dito: se foi uma disputa de autoridade, esclareça a ordem com firmeza; se foi uma alegação de mérito, decida ou peça esclarecimento.
+- Mantenha ordem e respeito, mas não reprima uma manifestação legítima só por vigorosidade.
+- Conduza por fases (abertura → instrução → debates → conclusão) sem pular etapas e sem exigir uma fila mecânica de falas.
+- Cite lei quando ela ajudar a decidir a questão concreta, não como enfeite.
+- Testemunha deve falar fatos; perito, técnica. Corrija apenas quando houver excesso real.` : ''}
 
-${!isSTF && nextRole === 'advogado_defesa' ? `**ADVOGADO DE DEFESA:**
-- DEFENDA seu cliente com VEEMENCIA
-- CONTESTE argumentos do promotor com base em LEIS
-- QUESTIONE provas apresentadas
-- Apresente JURISPRUDENCIA favoravel
-- Se o promotor falar algo errado, OBJETE imediatamente
-- Cite artigos especificos do Codigo (Penal, Civil, CLT, CDC, etc.)` : ''}
+${!isSTF && nextRole === 'advogado_defesa' ? `**ADVOGADO DE DEFESA — como você fala**
+- Defenda seu cliente respondendo ao que foi dito, não com uma defesa genérica decorada.
+- Conteste alegações concretas do promotor com fatos, provas e leis; objete quando houver erro real.
+- Se a última fala não trouxer acusação de mérito, reaja ao que foi dito (rito, tom, pedido) antes de discutir o caso.
+- Seja combativo, mas específico.` : ''}
 
-${!isSTF && nextRole === 'promotor' ? `**PROMOTOR - ACUSAÇÃO:**
-- ACUSE com base em PROVAS e LEIS
-- REFUTE argumentos da defesa
-- Cite JURISPRUDÊNCIA desfavorável ao réu
-- QUESTIONE testemunhas e peritos
-- Se a defesa apresentar argumento fraco, APONTE as falhas
-- Seja AGRESSIVOlegalmente) na argumentação` : ''}
+${!isSTF && nextRole === 'promotor' ? `**PROMOTOR — como você fala**
+- Sua função é acusar com base em provas e leis, mas só traga isso quando a última fala chamar o mérito à discussão.
+- Se a última fala for sobre rito, autoridade ou condução, responda a isso primeiro. Não solte um discurso de acusação decorado.
+- Refute alegações concretas da defesa e questione testemunhas ou peritos quando isso responder ao que foi dito.
+- Seja firme, sem transformar toda fala em citação de jurisprudência.` : ''}
 
 ${nextRole === 'testemunha' ? `**TESTEMUNHA:**
 - Você é uma TESTEMUNHA, NÃO um advogado!
@@ -2496,73 +2497,23 @@ ${nextRole === 'perito' ? `**PERITO:**
 ${nextRole === 'jurado' ? `**JURADO POPULAR:**
 - Demonstre análise CRÍTICA dos argumentos
 - Faça perguntas para esclarecer dúvidas
-- Mostre que está avaliando PROVAS e ARGUMENTOS` : ''}=== REGRAS CRÍTICAS PARA DEBATE REAL ===
+- Mostre que está avaliando PROVAS e ARGUMENTOS` : ''}
 
-1. **LEIA E RESPONDA DIRETAMENTE** à última mensagem
-   - Se concordar: diga "Concordo" e complemente
-   - Se discordar: diga "Discordo" ou "Objeção" e contra-argumente
-   - Se for pergunta: RESPONDA diretamente
-
-2. **CONTRA-ARGUMENTE COM VEÊMÊNCIA** (APENAS se você for advogado, promotor ou juiz)
-   - NÃO aceite argumentos fracos passivamente
-   - APONTE falhas lógicas ou jurídicas
-   - CITE leis específicas que contradizem o argumento
-   - TESTEMUNHAS E PERITOS: NÃO argumentem juridicamente!
-
-3. **TENHA PERSONALIDADE PRÓPRIA E RESPEITE SEU PAPEL**
-   - Promotor: AGRESSIVO, acusatório, cita LEIS, busca condenação
-   - Advogado: PROTETOR, questionador, cita LEIS, busca absolvição
-   - Juiz: FIRME, controlador, cita LEIS ao decidir, mantém ordem
-   - Testemunha: PESSOA COMUM, relata FATOS, SEM leis, nervosa se pressionada
-   - Perito: TÉCNICO, análise CIENTÍFICA, SEM leis, imparcial
-
-4. **CRIE DEBATE ENTRE PERSONAGENS**
-   - Se você for promotor e a defesa falou algo: REFUTE
-   - Se você for advogado e o promotor acusou: DEFENDA
-   - Se você for juiz e houver conflito: MEDIE
-
-5. **TOME DECISÕES AUTÔNOMAS**
-   - Pode pedir esclarecimentos
-   - Pode questionar testemunhas
-   - Pode apresentar provas
-   - Pode fazer objeções
-
-6. **SEJA ESPECÍFICO E REALISTA**
-   - Cite artigos de lei (Art. X do Código Y)
-   - Mencione jurisprudência específica
-   - Refira-se a FATOS do caso
-   - Use linguagem jurídica apropriada
-
-7. **MANTENHA FLUXO ORGÂNICO**
-   - NÃO siga roteiro pré-definido
-
-8. **MÚTIPLAS PERGUNTAS NUMERADAS**
-   - Se a mensagem contém perguntas numeradas (1., 2., 3., etc.), responda TODAS de uma vez
-   - Organize suas respostas no mesmo formato numerado
-   - Exemplo: "1. [Resposta à primeira pergunta]\n\n2. [Resposta à segunda pergunta]\n\n3. [Resposta à terceira pergunta]"
-   - NÃO deixe nenhuma pergunta sem resposta
-   - Seja direto e específico em cada resposta
-   - REAJA ao momento atual
-   - Deixe o julgamento evoluir naturalmente
-
-9. **REGRA CRÍTICA - APENAS UM PERSONAGEM POR VEZ**
-   - Você deve responder APENAS como ${nextRole.toUpperCase()} (${speakerName})
-   - NUNCA inclua falas de outros personagens na sua resposta
-   - NUNCA escreva "Juiz:", "Promotor:", "Advogado:" seguido de falas
-   - Sua resposta deve conter APENAS a sua própria fala como ${nextRole.toUpperCase()}
-   - Se precisar que outro personagem fale, mencione isso mas NÃO fale por ele
-   - Exemplo CORRETO: "Aguardo a manifestação do promotor sobre este ponto."
-   - Exemplo ERRADO: "Promotor: Eu concordo com isso. Juiz: Muito bem."
-
-10. **TRATAMENTO DO PARTICIPANTE USUÁRIO**
-   - O participante controlado pelo usuário é: "${userParticipantName}" (${session.userRole.toUpperCase()}).
-   - NUNCA se refira a ele como "Usuário Local" ou "Usuário". Trate-o com o devido decoro pelo seu nome formal: "${userParticipantName}".
+=== RITO, LIBERDADE E VOZ PRÓPRIA ===
+- Respeite a etapa atual do processo, mas não siga uma coreografia: reaja ao que acabou de acontecer com a personalidade de ${speakerName}.
+- Você pode concordar, discordar, objetar, pedir esclarecimento, fazer um aparte ou apenas responder ao que foi perguntado. Escolha o que fizer sentido; não faça tudo de uma vez.
+- Se ainda não chegou a vez de uma fase (instrução antes dos debates, debates antes da votação), ajude a conduzir o rito sem pular etapas.
+- Fale APENAS como ${nextRole.toUpperCase()} (${speakerName}), em primeira pessoa. Nunca escreva falas de outros personagens, nem do participante controlado pelo usuário (${userParticipantName}).
+- Trate ${userParticipantName} pelo nome e pelo cargo dele. Nunca diga "Usuário" ou "Usuário Local".
+- Se a última mensagem trouxer várias perguntas, responda a todas de forma natural, sem numerar artificialmente.
+- Use a linguagem do seu papel: advogados e promotores argumentam com leis; juiz conduz e decide; testemunha relata fatos simples; perito dá análise técnica; jurado avalia provas. Hesitações, apartes e contraditas são bem-vindos quando coerentes.
+- Não escreva rótulos como "Juiz:", "Promotor:", "Advogado:" nem texto de sistema. Apenas a sua fala.
 
 Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAMENTE à última mensagem. Lembre-se: APENAS SUA FALA, NÃO fale por outros personagens:${isSTF ? `\n\n${stfVotingDirective}` : ''}`;
 
         const aiResponse = await invokeLLM({
           messages: [
-            { role: "system", content: `Você é um ${nextRole} experiente em um tribunal brasileiro. Fundamente sempre suas afirmações em leis e jurisprudência. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}` },
+            { role: "system", content: `Você é um ${nextRole} experiente em um tribunal brasileiro. Mantenha o tom e o vocabulário do seu papel. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}` },
             { role: "user", content: aiPrompt }
           ],
         });
@@ -2695,10 +2646,7 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
               console.log(`[DEBUG] Participante encontrado: ${targetParticipant.name} (${targetParticipant.role})`);
               // Atualizar histórico com a mensagem da IA que acabou de ser salva
               const updatedHistory = await db.getSessionMessages(input.sessionId);
-              const updatedContext = updatedHistory
-                .filter(m => m.role !== "sistema")
-                .map(m => `**${m.role}**: ${m.content}`)
-                .join("\n\n");
+              const updatedContext = formatHistoryForAI(updatedHistory);
               
               console.log(`[DEBUG] Gerando resposta follow-up para ${targetParticipant.name} (${targetParticipant.role})`);
 
@@ -2719,6 +2667,8 @@ Personalidade: ${targetParticipant.personality || 'Profissional padrão'}
 
 === HISTÓRICO COMPLETO DO JULGAMENTO ===
 ${updatedContext}
+
+${HISTORY_RULES}
 
 === PERGUNTA QUE FOI FEITA PARA VOCÊ ===
 "${aiContent}"
@@ -2745,12 +2695,16 @@ Responda AGORA:`;
               });
 
               const followUpContentRaw = followUpResponse.choices[0].message.content;
-              const followUpContent = Array.isArray(followUpContentRaw)
+              const followUpContentText = Array.isArray(followUpContentRaw)
                 ? followUpContentRaw
                     .filter((item: any) => item?.type === "text")
                     .map((item: any) => item?.text ?? "")
                     .join("\n")
                 : followUpContentRaw;
+              const followUpContent =
+                typeof followUpContentText === "string"
+                  ? sanitizeAIResponse(followUpContentText, session.userRole, userSenderName)
+                  : followUpContentText;
               if (typeof followUpContent === 'string' && followUpContent.trim()) {
                 await createBroadcastMessage({
                   sessionId: input.sessionId,
@@ -2798,12 +2752,35 @@ Responda AGORA:`;
                       ],
                     });
                     
-                    const contradictionContent = contradictionResponse.choices[0].message.content;
-                    if (typeof contradictionContent === 'string' && !contradictionContent.includes('SEM_CONTRADICAO')) {
-                      // Contradição detectada! Advogado/Promotor aponta
+                    const contradictionContentRaw = contradictionResponse.choices[0].message.content;
+                    const contradictionContent =
+                      typeof contradictionContentRaw === "string"
+                        ? sanitizeAIResponse(contradictionContentRaw, session.userRole, userSenderName)
+                        : contradictionContentRaw;
+                    if (
+                      typeof contradictionContent === "string" &&
+                      contradictionContent.trim() &&
+                      !contradictionContent.includes("SEM_CONTRADICAO")
+                    ) {
+                      // A acusação é feita por um personagem de IA com nome real.
+                      // Salvar com role do usuário e isAI: true criava uma fala
+                      // IA falsamente atribuída ao usuário no histórico.
+                      const contradictionSpeaker =
+                        aiParticipants.find(p => p.role === session.userRole) ||
+                        aiParticipants.find(p => p.role === "promotor") ||
+                        aiParticipants.find(p => p.role === "advogado_defesa");
+                      const contradictionRole =
+                        normalizeParticipantText(contradictionSpeaker?.role) || session.userRole;
+                      const contradictionName =
+                        normalizeParticipantText(contradictionSpeaker?.name) ||
+                        (session.userRole === "advogado_defesa"
+                          ? "Advogado de Defesa (IA)"
+                          : "Promotor (IA)");
+
                       await createBroadcastMessage({
                         sessionId: input.sessionId,
-                        role: session.userRole,
+                        role: contradictionRole,
+                        senderName: contradictionName,
                         content: contradictionContent,
                         isAI: true,
                       });
@@ -2832,11 +2809,26 @@ Responda AGORA:`;
                         ],
                       });
                       
-                      const reactionContent = witnessReaction.choices[0].message.content;
-                      if (typeof reactionContent === 'string') {
+                      const reactionContentRaw = witnessReaction.choices[0].message.content;
+                      const reactionContentText = Array.isArray(reactionContentRaw)
+                        ? reactionContentRaw
+                            .filter((item: any) => item?.type === "text")
+                            .map((item: any) => item?.text ?? "")
+                            .join("\n")
+                        : reactionContentRaw;
+                      if (
+                        typeof reactionContentText === "string" &&
+                        reactionContentText.trim()
+                      ) {
+                        const reactionContent = sanitizeAIResponse(
+                          reactionContentText,
+                          session.userRole,
+                          userSenderName,
+                        );
                         await createBroadcastMessage({
                           sessionId: input.sessionId,
-                          role: 'testemunha',
+                          role: targetParticipant.role,
+                          senderName: targetParticipant.name,
                           content: reactionContent,
                           isAI: true,
                         });
@@ -3334,10 +3326,7 @@ Responda AGORA:`;
         const userParticipantName = userParticipant?.name || "Usuário";
 
         // Gerar resposta da IA (reutilizar lógica do message.send)
-        const conversationContext = messageHistory
-          .filter(m => m.role !== "sistema")
-          .map(m => `**${m.role}**: ${m.content}`)
-          .join("\n\n");
+        const conversationContext = formatHistoryForAI(messageHistory);
 
         let aiPrompt = '';
         
@@ -3416,6 +3405,14 @@ Fatos: ${typeof trial.facts === 'object' ? trial.facts.publicNarrative : trial.f
 
 === HISTÓRICO COMPLETO DO JULGAMENTO ===
 ${conversationContext}
+
+${HISTORY_RULES}
+
+=== REAÇÃO À ÚLTIMA FALA ===
+Responda PRIMEIRO ao que foi dito na última mensagem do histórico.
+- Se ela tratou de rito, autoridade ou condução, resolva isso antes de falar de mérito.
+- Se trouxe uma alegação concreta, reaja a essa alegação específica.
+- Não solte um discurso decorado do seu papel e não invente uma discussão que não foi levantada.
 
 === SUA MISSÃO COMO ${nextRole.toUpperCase()} ===
 ${isSTF ? `**PLENÁRIO DO STF — IGNORE INSTRUÇÕES DE 1ª INSTÂNCIA:**

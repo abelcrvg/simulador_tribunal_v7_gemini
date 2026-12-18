@@ -364,12 +364,20 @@ export function buildSTFVotingDirective(params: {
   );
   const relatorVote = computed.find(v => v.ministerName === relatorName || v.office === "relator");
   const linhas = computed.length
-    ? computed.map(v =>
-        `- ${v.ministerName}${v.isUser ? " (você)" : ""}: ${v.position}` +
-        `${v.alignment === "acompanha" ? " — acompanha o Relator" : ""}` +
-        `${v.alignment === "diverge" ? " — diverge do Relator" : ""}` +
-        `${v.divergencia ? " — divergência" : ""}`,
-      ).join("\n")
+    ? computed.map(v => {
+        const origem =
+          v.origin === "divergencia"
+            ? "divergência explícita"
+            : v.origin === "inferido"
+              ? "inferido (não é citação literal)"
+              : "voto explícito";
+        return (
+          `- ${v.ministerName}${v.isUser ? " (você)" : ""}: ${v.position} [${origem}]` +
+          `${v.alignment === "acompanha" ? " — acompanha o Relator" : ""}` +
+          `${v.alignment === "diverge" ? " — diverge do Relator" : ""}` +
+          `${v.divergencia ? " — divergência" : ""}`
+        );
+      }).join("\n")
     : "- Nenhum voto computado ainda.";
   const semManifestar = Math.max(0, STF_TOTAL_SEATS - new Set(votes.map(v => v.ministerName)).size);
 
@@ -406,6 +414,8 @@ Pedidos de vista: ${tally.vistas}. Sem posição clara: ${tally.semPosicao}. Ain
 Posição do Relator (${relatorName}): ${relatorVote?.position ?? "ainda não votou"}.
 Ministros que já votaram:
 ${linhas}
+
+Origem dos votos: "voto explícito" e "divergência explícita" vieram de marcador textual; "inferido" é apenas dedução do sistema. Nunca cite um voto inferido como se o ministro ou o usuário tivesse dito aquilo literalmente.
 
 ${regras}
 ============================================================`;
