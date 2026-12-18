@@ -8,10 +8,12 @@ import type { AIProvider, AIRequest } from "../types";
 import type { InvokeResult } from "../../_core/llm";
 
 const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
-const REQUEST_TIMEOUT_MS = 30_000;
-const MAX_OUTPUT_TOKENS = 8192;
+const REQUEST_TIMEOUT_MS = 25_000;
+const MAX_OUTPUT_TOKENS = 6144;
+const DEFAULT_OUTPUT_TOKENS = 2048;
 
-// Free tier atual do Groq (30 RPM / 1.000 RPD / 8k TPM, somados por conta).
+// Free tier atual do Groq: limites por modelo/organização (30 RPM, 1.000 RPD,
+// 8k TPM e 200k tokens/dia nos modelos de chat). Prompt + saída contam no TPM.
 // A ordem privilegia modelos rápidos para falas e deixa o 120b por último.
 export const GROQ_FREE_MODELS = [
   "qwen/qwen3.8-27b",
@@ -61,7 +63,7 @@ function payloadFor(params: AIRequest, model: string, withStructuredOutput: bool
   const payload: Record<string, unknown> = {
     model,
     messages: params.messages.map(normalizeMessageForProvider),
-    max_tokens: Math.min(params.maxTokens ?? params.max_tokens ?? MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
+    max_tokens: Math.min(params.maxTokens ?? params.max_tokens ?? DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
   };
 
   if (params.tools?.length) payload.tools = params.tools;
@@ -147,21 +149,37 @@ export const groqProvider: AIProvider = {
           }
 
           const result = (await response.json()) as InvokeResult;
+          const content = result?.choices?.[0]?.message?.content;
+          if (typeof content !== "string" || !content.trim()) {
+            throw new AIProviderError({
+              provider: "groq",
+              retryable: true,
+              message: `Groq (${model}) retornou conteúdo vazio`,
+            });
+          }
           console.log(`[AI/Groq] resposta recebida de ${model}`);
           return result;
         } catch (error) {
           if (error instanceof AIProviderError) {
             lastError = error;
-            if (error.status === 401 || error.status === 403) break;
-            if (error.status === 429 && /per day|daily/i.test(error.message)) break;
-            break; // tenta o próximo modelo
+            // 401/403/429 são da conta/chave ou da cota: girar de modelo só
+            // repete a mesma falha e pode consumir requisições. Devolve já
+            // para o roteador cair no próximo provedor gratuito.
+            if (error.status === 401 || error.status === 403 || error.status === 429) {
+              throw error;
+            }
+            break; // erro específico do modelo: tenta o próximo
           }
+          // Timeout/rede: não repetir a mesma chamada sem response_format.
+          // O servidor pode ter processado a primeira e a repetição gastaria
+          // cota em dobro; gira para o próximo modelo/provedor.
           lastError = new AIProviderError({
             provider: "groq",
             retryable: true,
             message: `Groq (${model}) falhou: ${errorStatusAndMessage(error).message}`,
             cause: error,
           });
+          break;
         }
       }
     }

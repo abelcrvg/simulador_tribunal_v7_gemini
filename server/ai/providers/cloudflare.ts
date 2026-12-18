@@ -4,8 +4,9 @@ import { normalizeMessageForProvider } from "../normalize";
 import type { AIProvider, AIRequest } from "../types";
 import type { InvokeResult, Message } from "../../_core/llm";
 
-const REQUEST_TIMEOUT_MS = 30_000;
-const MAX_OUTPUT_TOKENS = 8192;
+const REQUEST_TIMEOUT_MS = 25_000;
+const MAX_OUTPUT_TOKENS = 6144;
+const DEFAULT_OUTPUT_TOKENS = 2048;
 
 function endpoint(model: string): string {
   const account = ENV.cloudflareAccountId.trim().replace(/\/+$/, "");
@@ -77,7 +78,7 @@ export const cloudflareProvider: AIProvider = {
     const messages = wantsJson(params) ? withJsonInstruction(params.messages) : params.messages;
     const payload = {
       messages: messages.map(normalizeMessageForProvider),
-      max_tokens: Math.min(params.maxTokens ?? params.max_tokens ?? MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
+      max_tokens: Math.min(params.maxTokens ?? params.max_tokens ?? DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
     };
 
     try {
@@ -102,12 +103,18 @@ export const cloudflareProvider: AIProvider = {
       if (!response.ok || body?.success === false) {
         const message = body?.errors?.map((error: any) => error?.message || String(error)).join("; ") || bodyText;
         const retryAfter = response.headers?.get?.("retry-after");
-        const retryAfterMs = retryAfter ? Number(retryAfter) * 1000 : undefined;
+        const retrySeconds = retryAfter ? Number(retryAfter) : NaN;
+        const retryDate = retryAfter && !Number.isFinite(retrySeconds) ? Date.parse(retryAfter) : NaN;
+        const retryAfterMs = Number.isFinite(retrySeconds)
+          ? Math.max(0, retrySeconds) * 1000
+          : Number.isFinite(retryDate)
+            ? Math.max(0, retryDate - Date.now())
+            : undefined;
         throw new AIProviderError({
           provider: "cloudflare",
           status: response.status,
           retryable: isRetryableStatus(response.status),
-          retryAfterMs: Number.isFinite(retryAfterMs) ? retryAfterMs : undefined,
+          retryAfterMs,
           message: `Cloudflare Workers AI (${model}) falhou: ${response.status} ${String(message).slice(0, 400)}`,
         });
       }

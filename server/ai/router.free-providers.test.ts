@@ -37,9 +37,17 @@ describe("Roteador com provedores gratuitos independentes", () => {
     } as unknown as Response;
   }
 
-  it("expõe Groq e Cloudflare na lista de provedores", () => {
+  it("expõe provedores gratuitos na ordem de fallback", () => {
     const ids = getAIProviders().map(provider => provider.id);
-    expect(ids.slice(0, 4)).toEqual(["groq", "gemini", "cloudflare", "openrouter"]);
+    expect(ids.slice(0, 7)).toEqual([
+      "groq",
+      "gemini",
+      "nvidia",
+      "cloudflare",
+      "openrouter",
+      "sambanova",
+      "cohere",
+    ]);
   });
 
   it("usa Groq primeiro quando a chave está configurada", async () => {
@@ -88,6 +96,30 @@ describe("Roteador com provedores gratuitos independentes", () => {
 
     await invokeWithAIRouter({ messages: [{ role: "user", content: "Olá" }] });
     expect(urls[0]).toContain("openrouter.ai");
+  });
+
+  it("trata resposta vazia como falha e usa o próximo provedor", async () => {
+    const urls: string[] = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
+      urls.push(String(url));
+      if (String(url).includes("api.groq.com")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({
+            id: "groq-empty",
+            choices: [{ index: 0, message: { role: "assistant", content: "" }, finish_reason: "stop" }],
+          }),
+          text: async () => "",
+        } as unknown as Response;
+      }
+      return ok("openrouter");
+    });
+
+    const result = await invokeWithAIRouter({ messages: [{ role: "user", content: "Olá" }] });
+    expect(result.choices[0].message.content).toBe("Resposta via openrouter");
+    expect(urls.some(url => url.includes("openrouter.ai"))).toBe(true);
   });
 
   afterEach(() => {

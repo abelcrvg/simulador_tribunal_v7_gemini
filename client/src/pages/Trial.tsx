@@ -6,7 +6,7 @@ import { Scale, Loader2, ArrowLeft, Send, Info, FileText, Users, Car, FileStack,
 import { APP_TITLE, getLoginUrl } from "@/const";
 import { Link, useParams, useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
-import { displayText, publicNarrative } from "@/lib/trial";
+import { displayText, messageScrollKey, publicNarrative, shouldAutoScrollMessages } from "@/lib/trial";
 import { Streamdown } from "streamdown";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -873,6 +873,8 @@ export default function Trial() {
   const [confrontText, setConfrontText] = useState("");
   const utils = trpc.useUtils();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const lastMessageScrollKeyRef = useRef<string | null>(null);
+  const stickToBottomRef = useRef(true);
 
   const { data: session, isLoading: sessionLoading } = trpc.session.getById.useQuery(
     { id: sessionId },
@@ -1063,12 +1065,41 @@ export default function Trial() {
   };
 
   useEffect(() => {
-    // O ref do ScrollArea aponta para o Root; o elemento rolável de fato é o
-    // Viewport do Radix. Sem isso, mensagens novas entram abaixo da área visível.
     const root = scrollRef.current as HTMLElement | null;
     const viewport =
       root?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]") || root;
-    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+    if (!viewport) return;
+
+    const updateStickiness = () => {
+      const distanceFromBottom =
+        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      stickToBottomRef.current = distanceFromBottom < 160;
+    };
+    updateStickiness();
+    viewport.addEventListener("scroll", updateStickiness, { passive: true });
+    return () => viewport.removeEventListener("scroll", updateStickiness);
+  }, [session?.id, trial?.id]);
+
+  useEffect(() => {
+    // O polling cria um array novo a cada 5s mesmo sem mensagem nova. Só
+    // rola quando a última mensagem realmente muda e o usuário já estava
+    // perto do fim (ou na primeira abertura), sem puxar quem está lendo acima.
+    const nextKey = messageScrollKey(messages);
+    const previousKey = lastMessageScrollKeyRef.current;
+    if (!shouldAutoScrollMessages(previousKey, nextKey, stickToBottomRef.current)) {
+      if (nextKey) lastMessageScrollKeyRef.current = nextKey;
+      return;
+    }
+    lastMessageScrollKeyRef.current = nextKey;
+
+    const root = scrollRef.current as HTMLElement | null;
+    const viewport =
+      root?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]") || root;
+    if (viewport) {
+      requestAnimationFrame(() => {
+        viewport.scrollTop = viewport.scrollHeight;
+      });
+    }
   }, [messages]);
 
   if (authLoading || sessionLoading || trialLoading) {

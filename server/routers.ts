@@ -3115,13 +3115,19 @@ Responda AGORA:`;
                 { role: "user", content: unifiedPrompt },
               ],
               response_format: UNIFIED_HEARING_RESPONSE_FORMAT,
+              maxTokens: 2200,
             });
             unified = parseUnifiedHearingResponse(unifiedResponse?.choices?.[0]?.message?.content);
             if (unified) {
               console.log("[continuar] Decisão do Diretor e fala geradas em uma única chamada.");
             }
           } catch (error) {
-            console.warn("[continuar] Geração unificada falhou; usando Diretor + fala separados:", error);
+            // A chamada unificada já percorreu todos os provedores. Repetir
+            // Diretor + fala aqui refaria a cascata inteira e gastaria cota
+            // em dobro justamente quando ela acabou. O fluxo clássico só
+            // entra se houve resposta, mas o JSON não cumpriu o contrato.
+            console.warn("[continuar] Geração unificada falhou sem resposta utilizável:", error);
+            throw error;
           }
         }
 
@@ -3176,6 +3182,7 @@ Responda AGORA:`;
                   },
                 },
               },
+              maxTokens: 600,
             });
 
             const directorRaw = directorResponse?.choices?.[0]?.message?.content;
@@ -3463,6 +3470,7 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}). Lembre-se: APENA
               { role: "system", content: `Você é um ${nextRole} experiente em um tribunal brasileiro. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}` },
               { role: "user", content: aiPrompt }
             ],
+            maxTokens: 2200,
           });
 
           const content = aiResponse.choices[0]?.message?.content;

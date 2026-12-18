@@ -94,6 +94,9 @@ ${JSON.stringify(schema)}
       model: ENV.ollamaModel,
       messages,
       stream: false,
+      options: {
+        num_predict: Math.min(params.maxTokens ?? params.max_tokens ?? 2200, 6144),
+      },
     };
 
     if (params.tools?.length) {
@@ -116,6 +119,7 @@ ${JSON.stringify(schema)}
               `Bearer ${ENV.ollamaApiKey}`,
           },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(30000),
         }
       );
     } catch (error) {

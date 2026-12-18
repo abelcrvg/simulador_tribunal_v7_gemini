@@ -29,6 +29,17 @@ export function isProviderCoolingDown(provider: string): boolean {
   return true;
 }
 
+export function providerCooldownRemainingMs(provider: string): number {
+  const until = cooldowns.get(provider);
+  if (!until) return 0;
+  const remaining = until - Date.now();
+  if (remaining <= 0) {
+    cooldowns.delete(provider);
+    return 0;
+  }
+  return remaining;
+}
+
 export function clearProviderCooldowns(): void {
   cooldowns.clear();
 }

@@ -14,12 +14,14 @@ server/routers.ts → invokeLLM() (server/_core/llm.ts)
 
 Com `AI_PROVIDER=auto` (padrão recomendado), o roteador (`server/ai/router.ts`) tenta, nesta ordem:
 
-1. **Groq** — chave própria no app. 30 RPM / 1.000 requisições/dia / 8k TPM no free tier; latência baixa. Rotação entre `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, `allam-2-7b` e `openai/gpt-oss-120b`.
-2. **Gemini** — chave do AI Studio no app; limites por modelo/projeto.
-3. **Cloudflare Workers AI** — `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`; 10.000 Neurons/dia gratuitos. Modelo padrão `@cf/openai/gpt-oss-20b`.
-4. **OpenRouter** — esgota **todas** as IAs `:free` da cadeia (lotes de até 3 modelos por requisição). 50 req/dia sem créditos; 1.000/dia com US$ 10 compridos.
-5. **OpenCode** — agregador local, sem chave obrigatória (Nvidia, pool `opencode`, modelos conectados por key no serviço).
-6. Ollama (cloud), OpenAI, Manus (legado) — últimos recursos.
+1. **Groq** — chave própria no app. Limites gratuitos por modelo/organização (em geral 30 RPM, 1.000 req/dia, 8k TPM e 200k tokens/dia nos modelos de chat); latência baixa. Rotação entre `qwen/qwen3.8-27b`, `openai/gpt-oss-20b` e `openai/gpt-oss-120b`. Em 401/403/429 o provider para imediatamente, sem girar modelos.
+2. **Gemini** — chave do AI Studio no app; limites por modelo/projeto. Com `GEMINI_MODEL` vazio, rotaciona `gemini-3.5-flash-lite`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it` e `gemini-3.1-flash-lite` (máx. 3 modelos por chamada, sem repetir o mesmo em 429). Não fixe modelos Flash comuns: a cota gratuita deles pode ser de apenas dezenas/dia.
+3. **NVIDIA NIM** — `NVIDIA_API_KEY` somente no `.env` local/servidor; endpoint OpenAI-compatible, modelos gratuitos de prototipagem e rotação configurável por `NVIDIA_MODELS`.
+4. **Cloudflare Workers AI** — `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`; 10.000 Neurons/dia gratuitos. Modelo padrão `@cf/openai/gpt-oss-20b`.
+5. **OpenRouter** — no máximo **2 lotes** de até 3 modelos por chamada, com rotação dos slots entre chamadas. 50 req/dia sem créditos; 1.000/dia com US$ 10 comprados. Qualquer 429 encerra o OpenRouter naquela chamada.
+6. **SambaNova/Cohere** — reservas de cota pequena (`SAMBANOVA_API_KEY`, `COHERE_API_KEY`), um modelo por chamada.
+7. **OpenCode** — agregador local, sem chave obrigatória (Nvidia, pool `opencode`, modelos conectados por key no serviço).
+8. Ollama (cloud), OpenAI, Manus (legado) — últimos recursos.
 
 Provedores **sem chave configurada são ignorados**. `AI_PROVIDER=<id>` (por exemplo `AI_PROVIDER=openrouter`) coloca o escolhido na frente dos demais; `auto` mantém a ordem acima.
 
@@ -38,13 +40,13 @@ Todos os textos do simulador passam por essa mesma cadeia: falas de personagens,
 
 `message.continuar` fazia **duas chamadas** por continuação (Diretor de Audiência → fala do personagem). Agora `server/ai/unified-hearing.ts` pede ao mesmo provedor que devolva, em **um único JSON**, a decisão do Diretor (`action`, `speakerRole`, `targetRole`, `content`) e a fala pronta (`speech`, `speakerName`). Isso corta uma chamada por continuação — o maior consumo de cota do app.
 
-Se o JSON vier sem fala válida, com personagem divergente ou se a ação for `silencio`/sentença final, o código volta automaticamente ao fluxo clássico de duas chamadas. O prompt unificado reaproveita integralmente `buildHearingDirectorPrompt()`, então as regras de autonomia dos participantes e de proteção do usuário continuam valendo.
+Se houver resposta, mas o JSON vier sem fala válida/com personagem divergente, ou se a ação for `silencio`/sentença final, o código volta ao fluxo clássico. Se a chamada unificada falhar sem resposta (cota, timeout, todos os provedores), ela **não** repete a cascata inteira em Diretor + fala. O prompt unificado reaproveita integralmente `buildHearingDirectorPrompt()`, então as regras de autonomia dos participantes e de proteção do usuário continuam valendo.
 
 ### OpenCode (agregador local)
 
 O provider (`server/ai/providers/opencode.ts`) reutiliza o background service do OpenCode em `~/.local/state/opencode/service.json` — não precisa de chave de API. Para subir manualmente: `opencode serve --port 4096`. Variáveis opcionais: `OPENCODE_BASE_URL`, `OPENCODE_SERVER_PASSWORD`, `OPENCODE_AGENT`, `OPENCODE_MODEL`, `OPENCODE_PROJECT_DIR`, `OPENCODE_ENABLED`.
 
-Cada fala usa uma sessão descartável com o agente `.opencode/agents/tribunal-speaker.md` (`steps: 8`, todas as permissões negadas), dando espaço para o raciocínio interno sem cortar a resposta final; as instruções pedem para responder já na primeira etapa. Isso garante que o modelo produza apenas o texto do personagem. A rotação de modelos gratuitos é feita no app: modelos Nvidia e do pool `opencode` são **intercalados** e todos os 12 são tentados antes de devolver a chamada ao roteador — isso evita que uma janela da rotação fique presa só no bloco `opencode/*` quando ele está devolvendo texto vazio. Modelos de segurança/voz/visão/raciocínio puro são filtrados. Respostas com caracteres de outro alfabeto (CJK, cirílico etc.) são rejeitadas e giram para o próximo modelo; como rede de segurança, o sanitizador remove esses caracteres, marcadores de agente em português ou inglês (`O limite máximo de etapas para este agente foi atingido`, `Resumo do que foi realizado até o momento`, `MÁXIMOS PASSOS`, `MAXIMUM STEPS LIMIT REACHED`, `TOOL CALLS DISABLED` etc.) e rótulos de personagem repetidos (`[...](IA)`) antes de salvar a fala. Quando o OpenCode atinge cota ou falha, o roteador segue automaticamente para o OpenRouter.
+Cada fala usa uma sessão descartável com o agente `.opencode/agents/tribunal-speaker.md` (`steps: 8`, todas as permissões negadas), dando espaço para o raciocínio interno sem cortar a resposta final; as instruções pedem para responder já na primeira etapa. Isso garante que o modelo produza apenas o texto do personagem. A rotação de modelos gratuitos é feita no app: modelos Nvidia e do pool `opencode` são **intercalados** e no máximo 4 são tentados por chamada antes de devolver ao roteador — a intercalação evita ficar preso só no bloco `opencode/*`, sem transformar uma fala em minutos de tentativas. Modelos de segurança/voz/visão/raciocínio puro são filtrados. Respostas com caracteres de outro alfabeto (CJK, cirílico etc.) são rejeitadas e giram para o próximo modelo; como rede de segurança, o sanitizador remove esses caracteres, marcadores de agente em português ou inglês (`O limite máximo de etapas para este agente foi atingido`, `Resumo do que foi realizado até o momento`, `MÁXIMOS PASSOS`, `MAXIMUM STEPS LIMIT REACHED`, `TOOL CALLS DISABLED` etc.) e rótulos de personagem repetidos (`[...](IA)`) antes de salvar a fala. Quando o OpenCode atinge cota ou falha, o roteador segue automaticamente para o OpenRouter.
 
 > O **pool público** `opencode/*` (gateway `opencode.ai/inference`, `apiKey: "public"`) tem uma cota compartilhada. Quando ela acaba, as sessões criadas pelo app devolvem `provider.free-limit` (429) com `retryAfterMs`. Isso não afeta a sessão interativa do OpenCode nem providers conectados com chave própria. O provider detecta o erro, informa o reset em horário de Brasília e encerra a rotação imediatamente com erro não-retryable, para que o roteador siga direto ao OpenRouter sem tentar os demais modelos.
 
@@ -136,7 +138,7 @@ Todos os modelos abaixo são `:free` (ou o roteador `openrouter/free`), confirma
 | `liquid/lfm-3-1.7b:free` | 1.7B — exige reasoning; fica em lote sem Nemotron |
 | `openrouter/free` | Free Models Router — último recurso free |
 
-A API do OpenRouter limita `models` a **3 itens por requisição**. Por isso a cadeia é dividida em lotes de 3 e, em caso de erro **específico de modelo**, todos os lotes são tentados antes de devolver o erro ao roteador. A resposta final devolve o campo `model` com o modelo que realmente respondeu.
+A API do OpenRouter limita `models` a **3 itens por requisição**. O app tenta no máximo 2 lotes por chamada; o modelo configurado fica no primeiro lote e os outros slots rotacionam pela cadeia entre chamadas. A resposta final devolve o campo `model` com o modelo que realmente respondeu.
 
 **Exceção importante:** `free-models-per-day` é uma cota **diária global da conta** (50 requisições sem créditos), compartilhada pelos 13 modelos — não são 13 cotas independentes. Quando ela acaba, o provider **para no primeiro lote** (evita queimar as requisições restantes de um balde já vazio) e devolve um erro não-retryable com o horário do reset em Brasília. Com US$ 10 de créditos o limite sobe para 1000 requisições/dia; os modelos `:free` continuam custando 0.
 
@@ -144,7 +146,17 @@ Modelos Nemotron recebem `reasoning: { effort: "none" }`: sem isso eles gastam t
 
 `liquid/lfm-3-1.7b:free` exige reasoning obrigatório e rejeita `effort: none` com HTTP 400. Por isso ele foi colocado logo antes de `openrouter/free`, num lote que não contém Nemotron — assim já vai sem o parâmetro, sem precisar do retry.
 
+## Economia de cota e respostas vazias
+
+- `invokeLLM()` impõe orçamento padrão de saída: **2.200 tokens** para fala/texto e **6.000** para JSON estruturado. Diretor usa 600 e fala/unificado 2.200 — o teto evita pedidos de 8k–32k sem encurtar a sustentação normal. Isso evita pedir 8k–32k tokens por fala e estourar TPM/cota antes de responder.
+- HTTP 200 com conteúdo vazio é tratado como falha do provedor e cai para o próximo, em vez de devolver silêncio à audiência.
+- Todos os providers têm timeout (25–30s). Gemini/OpenAI/Ollama/Manus não ficam mais pendurados sem limite.
+- Complementos de criação de caso rodam com concorrência padrão **1** (`TRIAL_SECONDARY_CONCURRENCY=1`) para não estourar TPM com chamadas simultâneas.
+- 401/403 pausa o provedor por 15 min no roteador; 429 usa `retry-after`/`retryDelay` quando disponível.
+
 ## Configuração
+
+Para preencher as chaves sem editar o `.env` manualmente, rode `npm run setup:keys` na pasta do projeto. O assistente pede cada chave com entrada oculta, mantém as já configuradas ao apertar Enter e grava somente no `.env` local.
 
 ```env
 # Ordem padrão: Groq -> Gemini -> Cloudflare -> OpenRouter -> OpenCode
@@ -155,6 +167,8 @@ CLOUDFLARE_ACCOUNT_ID=...
 CLOUDFLARE_API_TOKEN=...
 OPENROUTER_API_KEY=sk-or-v1-...
 OPENROUTER_MODEL=nvidia/nemotron-3.5-lightning:free
+GEMINI_MODEL=
+TRIAL_SECONDARY_CONCURRENCY=1
 ```
 
 Os modelos da cadeia gratuita vivem em `FREE_MODEL_CHAIN` em `server/ai/providers/openrouter.ts` e em `GROQ_FREE_MODELS` em `server/ai/providers/groq.ts`. Atualize essas listas quando os catálogos `:free` mudarem.

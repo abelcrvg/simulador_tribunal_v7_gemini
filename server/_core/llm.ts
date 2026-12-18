@@ -85,5 +85,12 @@ export type InvokeResult = {
  * Providers are intentionally hidden behind the AI Router.
  */
 export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
-  return invokeWithAIRouter(params);
+  // Orçamento de saída padrão: sem teto, vários provedores pediam 8k-32k
+  // tokens por fala, o que estourava TPM/cota gratuita antes de responder.
+  // JSON estruturado (caso, provas, sentença) recebe mais espaço que fala.
+  const structured = Boolean(
+    params.responseFormat || params.response_format || params.outputSchema || params.output_schema,
+  );
+  const maxTokens = params.maxTokens ?? params.max_tokens ?? (structured ? 6000 : 2200);
+  return invokeWithAIRouter({ ...params, maxTokens });
 }

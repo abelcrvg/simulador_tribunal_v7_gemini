@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { FREE_MODEL_CHAIN, openRouterProvider } from "./openrouter";
+import { FREE_MODEL_CHAIN, openRouterProvider, resetOpenRouterDailyQuota } from "./openrouter";
+import { clearProviderCooldowns } from "../cooldown";
 import { getAIProviders, invokeWithAIRouter } from "../router";
 import { invokeLLM } from "../../_core/llm";
 import { ENV } from "../../_core/env";
@@ -186,6 +187,7 @@ describe("OpenRouter Provider", () => {
   });
 
   it("deve retentar sem reasoning se o modelo exigir reasoning obrigatório", async () => {
+    ENV.openRouterModel = "nvidia/nemotron-3.5-lightning:free";
     let callCount = 0;
     const callBodies: any[] = [];
 
@@ -332,68 +334,45 @@ describe("Fallback: IAs gratuitas do OpenRouter primeiro", () => {
     vi.restoreAllMocks();
   });
 
-  it("envia todas as IAs gratuitas em lotes de no máximo 3", async () => {
+  it("limita a dois lotes por chamada para não queimar a cota diária", async () => {
     const capturedBodies: any[] = [];
-    let callCount = 0;
     globalThis.fetch = vi.fn().mockImplementation(async (_url: string, options: any) => {
       capturedBodies.push(JSON.parse(options.body));
-      callCount++;
-      if (callCount < Math.ceil(FREE_MODEL_CHAIN.length / 3)) {
-        return {
-          ok: false,
-          status: 429,
-          text: async () => "Rate limit",
-        } as Response;
-      }
       return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          model: "nvidia/nemotron-3.5-lightning:free",
-          choices: [{ index: 0, message: { role: "assistant", content: "ok" } }],
-        }),
+        ok: false,
+        status: 503,
+        text: async () => "Provider unavailable",
       } as Response;
     });
 
-    await invokeLLM({ messages: [{ role: "user", content: "Teste" }] });
+    await expect(
+      openRouterProvider.invoke({ messages: [{ role: "user", content: "Teste" }] }),
+    ).rejects.toThrow(/503/);
 
+    expect(capturedBodies).toHaveLength(2);
     expect(capturedBodies[0].model).toBe("nvidia/nemotron-3.5-lightning:free");
     expect(capturedBodies[0].reasoning).toEqual({ effort: "none" });
     for (const body of capturedBodies) {
       expect(body.models.length).toBeGreaterThan(0);
       expect(body.models.length).toBeLessThanOrEqual(3);
       expect(body.models[0]).toBe(body.model);
+      expect(body.max_tokens).toBeLessThanOrEqual(4096);
       for (const id of body.models) {
         expect(id === "openrouter/free" || id.endsWith(":free")).toBe(true);
       }
     }
-    const liquidBatch = capturedBodies.find(body => body.models.includes("liquid/lfm-3-1.7b:free"));
-    expect(liquidBatch).toBeDefined();
-    expect(liquidBatch?.reasoning).toBeUndefined();
-
-    const allModels = capturedBodies.flatMap(body => body.models);
-    expect(new Set(allModels).size).toBe(FREE_MODEL_CHAIN.length);
-    expect(allModels[allModels.length - 1]).toBe("openrouter/free");
+    expect(FREE_MODEL_CHAIN.length).toBeGreaterThan(6);
   });
 
-  it("só aciona o próximo provedor configurado depois que todas as gratuitas falham", async () => {
+  it("para no primeiro 429 e cai para o próximo provedor sem gastar outros lotes", async () => {
     const urls: string[] = [];
     globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
-      urls.push(url);
-      if (url.includes("openrouter.ai")) {
+      urls.push(String(url));
+      if (String(url).includes("openrouter.ai")) {
         return {
           ok: false,
           status: 429,
           text: async () => "Rate limit exceeded",
-        } as Response;
-      }
-      if (url.includes("api.groq.com")) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            choices: [{ message: { role: "assistant", content: "Resposta via Groq" } }],
-          }),
         } as Response;
       }
       return {
@@ -413,13 +392,8 @@ describe("Fallback: IAs gratuitas do OpenRouter primeiro", () => {
 
     const response = await invokeLLM({ messages: [{ role: "user", content: "Teste" }] });
 
-    const openRouterCalls = urls.filter(url => url.includes("openrouter.ai")).length;
-    expect(openRouterCalls).toBe(Math.ceil(FREE_MODEL_CHAIN.length / 3));
-    const fallbackUrl = urls[openRouterCalls];
-    expect(
-      fallbackUrl.includes("generativelanguage.googleapis.com") ||
-        fallbackUrl.includes("api.groq.com"),
-    ).toBe(true);
-    expect(String(response.choices[0].message.content)).toMatch(/Resposta via (Gemini|Groq)/);
+    expect(urls.filter(url => url.includes("openrouter.ai"))).toHaveLength(1);
+    expect(urls.some(url => url.includes("generativelanguage.googleapis.com"))).toBe(true);
+    expect(String(response.choices[0].message.content)).toBe("Resposta via Gemini");
   });
 });

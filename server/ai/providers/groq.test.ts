@@ -134,4 +134,19 @@ describe("Groq Provider (free tier)", () => {
       groqProvider.invoke({ messages: [{ role: "user", content: "Fale" }] }),
     ).rejects.toThrow("GROQ_API_KEY is not configured");
   });
+
+  it("para no primeiro 429 sem girar modelos e gastar requisições", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      response(
+        { error: { message: "Rate limit reached" } },
+        { ok: false, status: 429, headers: { "retry-after": "60" } },
+      ),
+    );
+    globalThis.fetch = fetchMock;
+
+    await expect(
+      groqProvider.invoke({ messages: [{ role: "user", content: "Olá" }] }),
+    ).rejects.toMatchObject({ status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

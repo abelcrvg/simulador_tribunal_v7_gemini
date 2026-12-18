@@ -56,8 +56,10 @@ function cleanJson(value: string): string {
 
 const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
 
-// Esgota TODAS as IAs gratuitas antes de devolver o erro ao AI Router.
-// Modelos rápidos primeiro; openrouter/free (Free Models Router) por último.
+// Cadeia de modelos gratuitos. Por chamada tentamos no máximo 2 lotes:
+// a cota diária é compartilhada, então percorrer os 5 lotes numa única fala
+// pode consumir 10% do dia (50 req) só com falhas. O lote inicial rotaciona
+// entre chamadas para todos os modelos serem usados ao longo do tempo.
 export const FREE_MODEL_CHAIN = [
   "nvidia/nemotron-3.5-lightning:free",
   "inclusionai/ling-3.2-flash:free",
@@ -78,8 +80,10 @@ export const FREE_MODEL_CHAIN = [
 // A API do OpenRouter aceita no máximo 3 modelos por requisição.
 const MODELS_PER_BATCH = 3;
 
-// Limite por lote; com 5 lotes o pior caso fica abaixo do timeout do tRPC.
-const REQUEST_TIMEOUT_MS = 35000;
+const REQUEST_TIMEOUT_MS = 25000;
+const MAX_BATCHES_PER_CALL = 2;
+const DEFAULT_OUTPUT_TOKENS = 2048;
+let batchCursor = 0;
 
 // Nemotron gasta todo o max_tokens raciocinando e devolve conteúdo vazio.
 // Desligar o reasoning reduz a latência de ~5s para ~0,4s e garante texto.
@@ -199,12 +203,18 @@ ${JSON.stringify(schema)}`;
     const userModel = ENV.openRouterModel?.trim() || FREE_MODEL_CHAIN[0];
     const modelsList = [userModel, ...FREE_MODEL_CHAIN].filter((v, i, a) => a.indexOf(v) === i);
 
-    // A API limita `models` a 3 itens, então a cadeia é dividida em lotes.
-    // Todos os lotes são tentados antes de devolver o erro ao AI Router.
-    const batches: string[][] = [];
-    for (let i = 0; i < modelsList.length; i += MODELS_PER_BATCH) {
-      batches.push(modelsList.slice(i, i + MODELS_PER_BATCH));
-    }
+    // A API limita `models` a 3 itens. O modelo configurado fica sempre no
+    // primeiro lote; os demais slots rotacionam pela cadeia entre chamadas.
+    const rest = modelsList.slice(1);
+    const cursor = rest.length ? batchCursor % rest.length : 0;
+    batchCursor = rest.length ? (cursor + 2) % rest.length : 0;
+    const rotated = rest.map((_, index) => rest[(cursor + index) % rest.length]);
+    const batches = [
+      [userModel, ...rotated.slice(0, MODELS_PER_BATCH - 1)],
+      rotated.slice(MODELS_PER_BATCH - 1, MODELS_PER_BATCH - 1 + MODELS_PER_BATCH),
+    ]
+      .filter(batch => batch.length > 0)
+      .slice(0, MAX_BATCHES_PER_CALL);
 
     console.log(
       `[AI/OpenRouter] model=${userModel} totalModels=${modelsList.length} lotes=${batches.length}`,
@@ -212,9 +222,10 @@ ${JSON.stringify(schema)}`;
 
     const payloadBase: Record<string, unknown> = { messages, stream: false };
 
-    if (params.maxTokens ?? params.max_tokens) {
-      payloadBase.max_tokens = params.maxTokens ?? params.max_tokens;
-    }
+    payloadBase.max_tokens = Math.min(
+      params.maxTokens ?? params.max_tokens ?? DEFAULT_OUTPUT_TOKENS,
+      6144,
+    );
 
     if (params.tools?.length) {
       payloadBase.tools = params.tools;
@@ -352,6 +363,11 @@ ${JSON.stringify(schema)}`;
             retryable: isRetryableStatus(response.status) || response.status === 429,
             message: `OpenRouter API error ${response.status}: ${errorBody}`,
           });
+          // 429 (mesmo sem ser o limite diário) e 401/403 não melhoram
+          // trocando de lote: cada lote extra consome a mesma cota diária.
+          if (response.status === 429 || response.status === 401 || response.status === 403) {
+            break;
+          }
           continue;
         }
 
@@ -375,6 +391,18 @@ ${JSON.stringify(schema)}`;
           };
         });
 
+        const hasContent = formattedChoices.some(
+          (choice: any) => choice.message.content.trim().length > 0 || choice.message.tool_calls?.length,
+        );
+        if (!hasContent) {
+          lastError = new AIProviderError({
+            provider: "openrouter",
+            retryable: true,
+            message: `OpenRouter (${batch.join(", ")}) retornou conteúdo vazio`,
+          });
+          continue;
+        }
+
         return {
           id: data.id ?? `openrouter-${Date.now()}`,
           created: data.created ?? Math.floor(Date.now() / 1000),
@@ -391,6 +419,7 @@ ${JSON.stringify(schema)}`;
         // outro lote/modelo gratuito pode responder.
         if (error instanceof AIProviderError) {
           lastError = error;
+          if (error.status === 429 || error.status === 401 || error.status === 403) break;
           continue;
         }
         lastError = new AIProviderError({

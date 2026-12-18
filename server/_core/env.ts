@@ -25,6 +25,13 @@ export const ENV = {
   cloudflareAccountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "",
   cloudflareApiToken: process.env.CLOUDFLARE_API_TOKEN ?? "",
   cloudflareModel: process.env.CLOUDFLARE_MODEL ?? "",
+  // Chaves novas lidas somente do .env local/servidor. Nunca commitar valores.
+  nvidiaApiKey: process.env.NVIDIA_API_KEY ?? "",
+  nvidiaModels: process.env.NVIDIA_MODELS ?? "",
+  sambanovaApiKey: process.env.SAMBANOVA_API_KEY ?? "",
+  sambanovaModels: process.env.SAMBANOVA_MODELS ?? "",
+  cohereApiKey: process.env.COHERE_API_KEY ?? "",
+  cohereModels: process.env.COHERE_MODELS ?? "",
   // OpenCode é o provedor principal. Por padrão reutilizamos o background
   // service (~/.local/state/opencode/service.json), sem precisar de chave.
   opencodeEnabled: process.env.OPENCODE_ENABLED ?? "true",
@@ -36,10 +43,10 @@ export const ENV = {
   // custo > 0 no catálogo — útil para free tiers de providers conectados por key.
   opencodeExtraModels: process.env.OPENCODE_EXTRA_MODELS ?? "",
   opencodeProjectDir: process.env.OPENCODE_PROJECT_DIR ?? "",
-  trialSecondaryConcurrency: Number(process.env.TRIAL_SECONDARY_CONCURRENCY ?? "2"),
+  trialSecondaryConcurrency: Number(process.env.TRIAL_SECONDARY_CONCURRENCY ?? "1"),
   localAuth: process.env.LOCAL_AUTH === "true",
   openAIModel: process.env.OPENAI_MODEL ?? "gpt-4o",
   geminiApiKey: process.env.GEMINI_API_KEY ?? "",
-  geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
+  geminiModel: process.env.GEMINI_MODEL ?? "",
   manusModel: process.env.MANUS_MODEL ?? "gemini-2.5-flash",
 };

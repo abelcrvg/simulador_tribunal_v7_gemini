@@ -10,7 +10,8 @@
     "check": "tsc --noEmit",
     "format": "prettier --write .",
     "test": "vitest run",
-    "db:seed": "node scripts/seed-local-db.mjs"
+    "db:seed": "node scripts/seed-local-db.mjs",
+    "setup:keys": "node scripts/setup-ai-keys.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.693.0",

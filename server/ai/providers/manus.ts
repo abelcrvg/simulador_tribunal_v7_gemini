@@ -35,7 +35,7 @@ export const manusProvider: AIProvider = {
     const payload: Record<string, unknown> = {
       model: process.env.MANUS_MODEL?.trim() || "gemini-2.5-flash",
       messages: params.messages.map(normalizeMessageForProvider),
-      max_tokens: params.maxTokens ?? params.max_tokens ?? 32768,
+      max_tokens: Math.min(params.maxTokens ?? params.max_tokens ?? 4096, 8192),
       thinking: { budget_tokens: 128 },
     };
 
@@ -63,6 +63,7 @@ export const manusProvider: AIProvider = {
           authorization: `Bearer ${ENV.forgeApiKey}`,
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000),
       });
 
       if (!response.ok) {

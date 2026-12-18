@@ -229,7 +229,7 @@ describe("OpenCode provider", () => {
     const { provider, calls } = await loadProvider(async call => {
       if (call.url.endsWith("/api/session") && call.init?.method === "POST") {
         attempts += 1;
-        if (attempts <= 4) {
+        if (attempts <= 3) {
           return json({ _tag: "UnknownError", message: "indisponível" }, 503);
         }
       }
@@ -241,9 +241,9 @@ describe("OpenCode provider", () => {
     const bodies = calls
       .filter(c => c.url.endsWith("/api/session") && c.init?.method === "POST")
       .map(c => JSON.parse(String(c.init?.body)));
-    expect(bodies.length).toBeGreaterThanOrEqual(5);
+    expect(bodies.length).toBe(4);
 
-    const attemptedProviders = bodies.slice(0, 5).map(body => body.model.providerID);
+    const attemptedProviders = bodies.map(body => body.model.providerID);
     expect(attemptedProviders).toContain("nvidia");
     expect(attemptedProviders).toContain("opencode");
     expect(result.choices[0].message.content).toBe("Fala do personagem");

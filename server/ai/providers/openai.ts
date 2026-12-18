@@ -47,7 +47,7 @@ export const openAIProvider: AIProvider = {
     const payload: Record<string, unknown> = {
       model: process.env.OPENAI_MODEL?.trim() || "gpt-4o",
       messages: params.messages.map(normalizeMessageForProvider),
-      max_tokens: params.maxTokens ?? params.max_tokens ?? 16384,
+      max_tokens: Math.min(params.maxTokens ?? params.max_tokens ?? 4096, 8192),
     };
 
     if (params.tools?.length) payload.tools = params.tools;
@@ -74,6 +74,7 @@ export const openAIProvider: AIProvider = {
           authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000),
       });
 
       if (!response.ok) {

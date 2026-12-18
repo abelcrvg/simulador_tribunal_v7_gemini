@@ -38,13 +38,13 @@ type OpenCodeCatalogModel = OpenCodeModelRef & {
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:4096";
 const CONNECT_TIMEOUT_MS = 4000;
-const GENERATION_TIMEOUT_MS = 45000;
+const GENERATION_TIMEOUT_MS = 30000;
 const CATALOG_CACHE_MS = 5 * 60 * 1000;
 const REACHABILITY_CACHE_MS = 30 * 1000;
 // Tenta toda a rotação antes de devolver a chamada ao roteador: modelos
 // `opencode/*` e Nvidia alternam na lista, então uma janela menor poderia
 // percorrer apenas um dos grupos e devolver texto vazio em todos.
-const MAX_MODELS_TO_TRY = 12;
+const MAX_MODELS_TO_TRY = 4;
 
 // Modelos gratuitos conhecidos por responderem com texto (não apenas
 // raciocínio) no catálogo do OpenCode em 2026-11-20. A ordem privilegia os
@@ -354,6 +354,7 @@ class OpenCodeFreeLimitError extends AIProviderError {
       provider: "opencode",
       status: 429,
       retryable: false,
+      retryAfterMs,
       message: `Cota gratuita do OpenCode esgotada${reset ? `; reseta em ${reset} (horário de Brasília)` : ""}`,
     });
   }
@@ -408,6 +409,7 @@ async function generateOnce(
 ): Promise<string> {
   const created = await requestJson(conn, "/api/session", {
     method: "POST",
+    timeoutMs: 8000,
     body: {
       title: "Tribunal — fala de personagem",
       agent: ENV.opencodeAgent || "tribunal-speaker",
@@ -439,6 +441,7 @@ async function generateOnce(
     const messages = await requestJson(
       conn,
       `/api/session/${encodeURIComponent(sessionId)}/message?type=assistant`,
+      { timeoutMs: 8000 },
     );
 
     // O limite gratuito aparece como mensagem de erro na sessão, não como
@@ -462,7 +465,7 @@ async function generateOnce(
     try {
       await requestJson(conn, `/api/session/${encodeURIComponent(sessionId)}`, {
         method: "DELETE",
-        timeoutMs: 8000,
+        timeoutMs: 4000,
       });
     } catch {
       // Sessão descartável: falha ao apagar não invalida a resposta.

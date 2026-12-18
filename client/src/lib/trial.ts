@@ -33,3 +33,23 @@ export function publicNarrative(trial: unknown): string {
   const narrative = factsRecord.publicNarrative;
   return typeof narrative === "string" ? narrative : "";
 }
+
+/**
+ * Identifica a última mensagem sem depender da identidade do array.
+ * O polling devolve um array novo a cada poucos segundos mesmo sem mensagem
+ * nova; usar só essa referência fazia a audiência rolar sozinha.
+ */
+export function messageScrollKey(messages: unknown): string {
+  if (!Array.isArray(messages) || messages.length === 0) return "";
+  const last = asRecord(messages[messages.length - 1]);
+  return `${messages.length}:${displayText(last?.id)}`;
+}
+
+export function shouldAutoScrollMessages(
+  previousKey: string | null,
+  nextKey: string,
+  stickToBottom: boolean,
+): boolean {
+  if (!nextKey || previousKey === nextKey) return false;
+  return previousKey === null || stickToBottom;
+}

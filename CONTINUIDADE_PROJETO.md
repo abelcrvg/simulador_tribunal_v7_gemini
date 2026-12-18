@@ -157,8 +157,8 @@ OPENCODE_ENABLED=true
 # OPENCODE_SERVER_PASSWORD=        # só para `opencode serve` manual
 OPENCODE_AGENT=tribunal-speaker
 
-# Criação de caso: complementos com concorrência limitada (padrão 2)
-TRIAL_SECONDARY_CONCURRENCY=2
+# Criação de caso: complementos com concorrência limitada (padrão 1, economia de cota)
+TRIAL_SECONDARY_CONCURRENCY=1
 
 # Últimos recursos (pagos/legado):
 OPENAI_API_KEY=...
@@ -200,6 +200,8 @@ JWT_SECRET=...
 | 2026-11-21 (render do caso) | OpenCode (Big Pickle) | Caso gerado com sucesso podia fazer a página "resetar": `facts` vinha como objeto e o React quebrava ao renderizá-lo direto no `<Streamdown>` antes de o rascunho ser gravado. Novo `client/src/lib/trial.ts` expõe `publicNarrative()` (nunca vaza `objectiveTruth`/`knownFacts`) e `displayText()`; `NewSession.tsx` e `Trial.tsx` passaram a usá-los. O rascunho agora é gravado de forma síncrona no `onSuccess`, antes do render. **133/133 testes**, `npm run check` e build ok. |
 | 2026-11-21 (elenco STF) | OpenCode (Big Pickle) | Sessões STF podiam ficar sem participantes de IA se a chamada que gera personagens falhasse (cota/provider): o `return` dentro do `try` impedia a criação do elenco. A montagem do plenário saiu do `try` e sempre completa 10 ministros fictícios + PGR + advogado da tribuna + AGU; sessões antigas sem elenco se autorreparam em `message.send`/`message.continuar`. Novo teste simula falha da IA na geração de personagens. **134/134 testes**. |
 | 2026-11-22 (IAs gratuitas independentes) | OpenCode (Big Pickle) | Pedido do usuário: somar free tiers com chave própria, na frente da cadeia, para resolver cotas, qualidade, lentidão e instabilidade. Novos providers diretos: **Groq** (`GROQ_API_KEY`, rotação de 3 modelos free, 1000 req/dia, retry sem `response_format` em 400) e **Cloudflare Workers AI** (`CLOUDFLARE_ACCOUNT_ID`/`CLOUDFLARE_API_TOKEN`, 10k Neurons/dia). Ordem em `AI_PROVIDER=auto`: Groq → Gemini → Cloudflare → OpenRouter → OpenCode → Ollama → OpenAI → Manus; `AI_PROVIDER=<id>` coloca o escolhido na frente. Novo `server/ai/cooldown.ts`: HTTP 429 marca o provedor (retry-after, padrão 60s, teto 6h) e o roteador o pula; OpenRouter guarda short-circuit local até o reset de `free-models-per-day`. **Unificação Diretor + fala** em `server/ai/unified-hearing.ts`: `message.continuar` passou de 2 chamadas para 1 no caminho normal, com fallback automático (JSON sem fala, personagem divergente, `silencio` ou sentença final voltam ao fluxo clássico). O prompt unificado reaproveita `buildHearingDirectorPrompt()`, preservando autonomia dos personagens e proteção do usuário. `.env.example`, `AI_PROVIDERS.md` e este arquivo atualizados; nenhuma chave real foi lida, colada no chat ou commitada. |
+
+| 2026-12-08 (economia de cota IA) | Muse | Auditoria dos bugs “não responde / cota acaba sem usar”: orçamento de tokens em `invokeLLM` (2.200 fala, 6.000 JSON; Diretor 600), resposta vazia vira falha com fallback, timeouts em todos os providers, Groq/OpenRouter param no primeiro 429/401/403, OpenRouter máx. 2 lotes/chamada, OpenCode máx. 4 modelos/chamada, novos providers diretos NVIDIA NIM/SambaNova/Cohere via variáveis locais (sem chaves no Git), Gemini rotaciona Flash-Lite + Gemma 4 sem repetir modelo em 429, `message.continuar` não repete a cascata quando a chamada unificada falha sem resposta, complementos de caso com concorrência padrão 1, removido `allam-2-7b` dos exemplos e `GEMINI_MODEL=gemini-3.6-flash` do `.env.example`. Testes novos de Groq/Gemini/router/OpenRouter. |
 
 ---
 

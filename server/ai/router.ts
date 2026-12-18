@@ -1,5 +1,5 @@
 import { AIProviderError } from "./errors";
-import { isProviderCoolingDown, markProviderCooldown } from "./cooldown";
+import { isProviderCoolingDown, markProviderCooldown, providerCooldownRemainingMs } from "./cooldown";
 import { groqProvider } from "./providers/groq";
 import { openCodeProvider } from "./providers/opencode";
 import { manusProvider } from "./providers/manus";
@@ -8,6 +8,7 @@ import { cloudflareProvider } from "./providers/cloudflare";
 import { ollamaProvider } from "./providers/ollama";
 import { openAIProvider } from "./providers/openai";
 import { openRouterProvider } from "./providers/openrouter";
+import { cohereProvider, nvidiaProvider, sambanovaProvider } from "./providers/openai-compatible";
 import type { AIProvider, AIProviderId, AIRequest, AIResponse } from "./types";
 
 // Provedores gratuitos com chave própria vêm primeiro: cada conta tem sua cota
@@ -16,8 +17,11 @@ import type { AIProvider, AIProviderId, AIRequest, AIResponse } from "./types";
 const providers: AIProvider[] = [
   groqProvider,
   geminiProvider,
+  nvidiaProvider,
   cloudflareProvider,
   openRouterProvider,
+  sambanovaProvider,
+  cohereProvider,
   openCodeProvider,
   ollamaProvider,
   openAIProvider,
@@ -30,6 +34,9 @@ function preferredProvider(): AIProviderId | "auto" {
     value === "groq" ||
     value === "gemini" ||
     value === "cloudflare" ||
+    value === "nvidia" ||
+    value === "sambanova" ||
+    value === "cohere" ||
     value === "opencode" ||
     value === "openrouter" ||
     value === "ollama" ||
@@ -61,13 +68,28 @@ export function getAIProviders() {
   }));
 }
 
+function hasUsableContent(result: AIResponse): boolean {
+  const choice = result?.choices?.[0];
+  if (!choice) return false;
+  if (choice.message?.tool_calls?.length) return true;
+  const content = choice.message?.content;
+  if (typeof content === "string") return content.trim().length > 0;
+  if (Array.isArray(content)) {
+    return content.some(part => part?.type === "text" && typeof part.text === "string" && part.text.trim().length > 0);
+  }
+  return false;
+}
+
 export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse> {
   const candidates = orderedProviders();
   const errors: string[] = [];
+  const coolingDown: string[] = [];
 
   for (const provider of candidates) {
     if (isProviderCoolingDown(provider.id)) {
-      console.log(`[AI Router] ${provider.name} em cooldown; pulando`);
+      const seconds = Math.ceil(providerCooldownRemainingMs(provider.id) / 1000);
+      console.log(`[AI Router] ${provider.name} em cooldown por mais ${seconds}s; pulando`);
+      coolingDown.push(`${provider.name} (${seconds}s)`);
       continue;
     }
 
@@ -77,6 +99,16 @@ export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse>
     try {
       console.log(`[AI Router] Usando ${provider.name}`);
       const result = await provider.invoke(params);
+      // HTTP 200 com conteúdo vazio (reasoning sem texto, safety, MAX_TOKENS)
+      // não é sucesso: tratar como falha e cair para o próximo provedor em
+      // vez de devolver silêncio para a audiência.
+      if (!hasUsableContent(result)) {
+        throw new AIProviderError({
+          provider: provider.id,
+          retryable: true,
+          message: `${provider.name} retornou resposta vazia`,
+        });
+      }
       console.log(`[AI Router] ${provider.name} respondeu com sucesso`);
       return result;
     } catch (error) {
@@ -89,6 +121,10 @@ export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse>
 
       if (providerError.status === 429) {
         markProviderCooldown(provider.id, providerError.retryAfterMs);
+      } else if (providerError.status === 401 || providerError.status === 403) {
+        // Chave inválida/sem permissão não se resolve repetindo a chamada a
+        // cada fala; pausa o provedor e usa os demais gratuitos.
+        markProviderCooldown(provider.id, 15 * 60 * 1000);
       }
 
       errors.push(`${provider.name}: ${providerError.message}`);
@@ -111,7 +147,13 @@ export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse>
     throw new Error(`Nenhum provedor de IA conseguiu atender à solicitação.\n${errors.join("\n")}`);
   }
 
+  if (coolingDown.length) {
+    throw new Error(
+      `Todos os provedores de IA configurados estão em pausa por cota/limite: ${coolingDown.join(", ")}. Aguarde o reset ou configure outra chave gratuita.`,
+    );
+  }
+
   throw new Error(
-    "Nenhum provedor de IA está configurado. Configure GROQ_API_KEY, GEMINI_API_KEY, CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN ou OPENROUTER_API_KEY, ou inicie o OpenCode (`opencode serve`).",
+    "Nenhum provedor de IA está configurado. Configure GROQ_API_KEY, GEMINI_API_KEY, NVIDIA_API_KEY, CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN ou OPENROUTER_API_KEY no .env local, ou inicie o OpenCode (`opencode serve`).",
   );
 }

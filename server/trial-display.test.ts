@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayText, publicNarrative } from "../client/src/lib/trial";
+import { displayText, messageScrollKey, publicNarrative, shouldAutoScrollMessages } from "../client/src/lib/trial";
 
 describe("helpers de exibição do caso", () => {
   it("aceita fatos como texto simples", () => {
@@ -23,6 +23,18 @@ describe("helpers de exibição do caso", () => {
     expect(publicNarrative(null)).toBe("");
     expect(publicNarrative({})).toBe("");
     expect(publicNarrative({ facts: 123 })).toBe("");
+  });
+
+  it("não rola de novo quando o polling devolve as mesmas mensagens", () => {
+    const first = messageScrollKey([{ id: 1 }, { id: 2 }]);
+    const polledAgain = messageScrollKey([{ id: 1 }, { id: 2 }]);
+    const withNewMessage = messageScrollKey([{ id: 1 }, { id: 2 }, { id: 3 }]);
+
+    expect(polledAgain).toBe(first);
+    expect(shouldAutoScrollMessages(first, polledAgain, true)).toBe(false);
+    expect(shouldAutoScrollMessages(first, withNewMessage, true)).toBe(true);
+    expect(shouldAutoScrollMessages(first, withNewMessage, false)).toBe(false);
+    expect(shouldAutoScrollMessages(null, first, false)).toBe(true);
   });
 
   it("transforma apenas valores primitivos em texto", () => {

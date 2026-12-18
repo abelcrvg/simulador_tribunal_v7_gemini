@@ -9,11 +9,37 @@ import type {
 } from "../../_core/llm";
 
 const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
-const DEFAULT_MODEL = "gemini-3.5-flash-lite";
-const MAX_RETRIES = 3;
+const REQUEST_TIMEOUT_MS = 25_000;
+const MAX_MODELS_PER_CALL = 3;
+// Cotas gratuitas do Gemini são por modelo/projeto. Flash-Lite tem cota
+// diária bem menor que Gemma 4; rotacionar modelos evita declarar a chave
+// "sem cota" quando só um modelo esgotou. GEMINI_MODEL fixa um modelo só.
+export const GEMINI_FREE_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemma-4-31b-it",
+  "gemma-4-26b-a4b-it",
+  "gemini-3.1-flash-lite",
+];
+let modelCursor = 0;
 
-function sleep(ms: number) {
-  return new Promise(resolve => setTimeout(resolve, ms));
+function configuredModels(): string[] {
+  const custom = ENV.geminiModel
+    .split(",")
+    .map(model => model.trim())
+    .filter(Boolean);
+  return custom.length ? custom : GEMINI_FREE_MODELS;
+}
+
+function retryAfterMsFrom(response: Response, bodyText: string): number | undefined {
+  const header = response.headers?.get?.("retry-after");
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds)) return Math.max(0, seconds) * 1000;
+    const date = Date.parse(header);
+    if (Number.isFinite(date)) return Math.max(0, date - Date.now());
+  }
+  const match = bodyText.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+  return match ? Number(match[1]) * 1000 : undefined;
 }
 
 function textFromContent(content: MessageContent | MessageContent[]): string {
@@ -193,7 +219,7 @@ function buildGenerationConfig(params: AIRequest) {
     : undefined);
 
   const generationConfig: Record<string, unknown> = {
-    maxOutputTokens: params.maxTokens ?? params.max_tokens ?? 32768,
+    maxOutputTokens: Math.min(params.maxTokens ?? params.max_tokens ?? 4096, 8192),
   };
 
   if (format?.type === "json_object") {
@@ -273,32 +299,42 @@ export const geminiProvider: AIProvider = {
       });
     }
 
-    const model = ENV.geminiModel.trim() || DEFAULT_MODEL;
+    const models = configuredModels();
+    const start = modelCursor % models.length;
+    modelCursor = (start + 1) % models.length;
     const { systemParts, contents } = convertMessages(params.messages);
+    let lastError: AIProviderError | undefined;
 
-    const payload: Record<string, unknown> = {
-      contents,
-      generationConfig: buildGenerationConfig(params),
-    };
+    for (let attempt = 0; attempt < Math.min(MAX_MODELS_PER_CALL, models.length); attempt++) {
+      const model = models[(start + attempt) % models.length];
+      const isGemma = model.startsWith("gemma-");
+      const payload: Record<string, unknown> = {
+        contents,
+        generationConfig: buildGenerationConfig(params),
+      };
 
-    if (systemParts.length) {
-      payload.systemInstruction = { parts: systemParts };
-    }
+      if (systemParts.length) {
+        payload.systemInstruction = { parts: systemParts };
+      }
 
-    const tools = convertTools(params.tools);
-    if (tools) payload.tools = tools;
+      // Gemma não aceita responseSchema/tools da mesma forma que Gemini.
+      // Mantém a exigência de JSON no prompt e remove o schema nativo.
+      if (isGemma) {
+        const generationConfig = payload.generationConfig as Record<string, unknown>;
+        delete generationConfig.responseSchema;
+        delete generationConfig.responseMimeType;
+      } else {
+        const tools = convertTools(params.tools);
+        if (tools) payload.tools = tools;
+        const toolConfig = convertToolConfig(
+          params.toolChoice || params.tool_choice,
+          params.tools,
+        );
+        if (toolConfig) payload.toolConfig = toolConfig;
+      }
 
-    const toolConfig = convertToolConfig(
-      params.toolChoice || params.tool_choice,
-      params.tools,
-    );
-    if (toolConfig) payload.toolConfig = toolConfig;
+      const url = `${GEMINI_ENDPOINT}/${encodeURIComponent(model)}:generateContent`;
 
-    const url = `${GEMINI_ENDPOINT}/${encodeURIComponent(model)}:generateContent`;
-
-    let lastRetryableError: AIProviderError | undefined;
-
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
         const response = await fetch(url, {
           method: "POST",
@@ -307,11 +343,21 @@ export const geminiProvider: AIProvider = {
             "x-goog-api-key": apiKey,
           },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
 
         if (response.ok) {
           const raw = await response.json();
-          return normalizeGeminiResponse(raw, model);
+          const normalized = normalizeGeminiResponse(raw, model);
+          const content = normalized.choices[0]?.message?.content;
+          if (typeof content !== "string" || !content.trim()) {
+            throw new AIProviderError({
+              provider: "gemini",
+              retryable: true,
+              message: `Gemini (${model}) retornou conteúdo vazio`,
+            });
+          }
+          return normalized;
         }
 
         const errorText = await response.text();
@@ -320,49 +366,38 @@ export const geminiProvider: AIProvider = {
           response.status === 409 ||
           response.status === 429 ||
           response.status >= 500;
-
         const error = new AIProviderError({
           provider: "gemini",
           status: response.status,
           retryable,
-          message: `Gemini API call failed: ${response.status} ${response.statusText} – ${errorText}`,
+          retryAfterMs: response.status === 429 ? retryAfterMsFrom(response, errorText) : undefined,
+          message: `Gemini (${model}) falhou: ${response.status} ${errorText.slice(0, 400)}`,
         });
-
-        if (!retryable || attempt === MAX_RETRIES) throw error;
-
-        lastRetryableError = error;
-        const delay = attempt === 1 ? 2000 : 5000;
-        console.warn(`[AI Router] Gemini retornou ${response.status}; nova tentativa em ${delay}ms (${attempt + 1}/${MAX_RETRIES})`);
-        await sleep(delay);
+        lastError = error;
+        // 401/403 são da chave/projeto: não girar modelos.
+        if (response.status === 401 || response.status === 403) throw error;
+        // 429/5xx/404 de um modelo: tenta outro modelo com cota própria,
+        // sem repetir o mesmo modelo (a repetição gastava cota e atrasava).
+        console.warn(`[AI/Gemini] ${model} retornou ${response.status}; tentando próximo modelo gratuito`);
       } catch (error) {
         if (error instanceof AIProviderError) {
-          if (!error.retryable || attempt === MAX_RETRIES) throw error;
-          lastRetryableError = error;
-          const delay = attempt === 1 ? 2000 : 5000;
-          console.warn(`[AI Router] Gemini falhou; nova tentativa em ${delay}ms (${attempt + 1}/${MAX_RETRIES})`);
-          await sleep(delay);
+          if (error.status === 401 || error.status === 403) throw error;
+          lastError = error;
           continue;
         }
-
-        if (attempt === MAX_RETRIES) {
-          throw new AIProviderError({
-            provider: "gemini",
-            retryable: true,
-            message: `Gemini request failed: ${error instanceof Error ? error.message : String(error)}`,
-            cause: error,
-          });
-        }
-
-        const delay = attempt === 1 ? 2000 : 5000;
-        console.warn(`[AI Router] Gemini request falhou; nova tentativa em ${delay}ms (${attempt + 1}/${MAX_RETRIES})`);
-        await sleep(delay);
+        lastError = new AIProviderError({
+          provider: "gemini",
+          retryable: true,
+          message: `Gemini (${model}) falhou: ${error instanceof Error ? error.message : String(error)}`,
+          cause: error,
+        });
       }
     }
 
-    throw lastRetryableError ?? new AIProviderError({
+    throw lastError ?? new AIProviderError({
       provider: "gemini",
       retryable: true,
-      message: "Gemini request failed after retries",
+      message: "Nenhum modelo gratuito do Gemini respondeu",
     });
   },
 };
