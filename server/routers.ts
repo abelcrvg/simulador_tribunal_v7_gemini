@@ -13,6 +13,8 @@ import { enhancementsRouter } from "./routers_enhancements";
 import { voiceRouter } from "./routers_voice";
 import { z } from "zod";
 import * as db from "./db";
+import { LEGAL_CITATION_RULE, publicFacts, timelineDates } from "./ai/case-facts";
+import { asksForClarification, asksForPlaintiff, mentionsAGU, requestPart } from "./ai/turn-taking";
 import { requireOwnedAppeal, requireOwnedSession, requireTrialAccess } from "./access-control";
 import { generateImage } from "./_core/imageGeneration";
 import { filterKnowledge } from "./ai/knowledge";
@@ -222,7 +224,7 @@ async function generateVehicleHistoryForTrial(trialId: number, caseData: any) {
 
 CASO: ${caseData.title}
 DESCRIÇÃO: ${caseData.description}
-FATOS: ${caseData.facts}
+FATOS: ${publicFacts(caseData.facts)}
 
 Gere um histórico detalhado com pelo menos 8-12 eventos, incluindo:
 - Manutenções preventivas (troca de óleo, filtros, pastilhas de freio, etc.)
@@ -325,7 +327,7 @@ async function generateDocumentsForTrial(trialId: number, caseData: any) {
 CASO: ${caseData.title}
 ÁREA: ${caseData.area}
 DESCRIÇÃO: ${caseData.description}
-FATOS: ${typeof caseData.facts === "string" ? caseData.facts : caseData.facts?.publicNarrative ?? ""}
+FATOS: ${publicFacts(caseData.facts)}
 
 Gere documentos realistas e COMPLETOS, porém curtos: só texto, até 120 palavras em "content" cada um.
 - Vá direto ao que importa para o julgamento: fatos, datas, valores e conclusões
@@ -446,7 +448,8 @@ COMPOSIÇÃO DO PLENÁRIO (PERSONAGENS DE IA — ${STF_TOTAL_SEATS} cadeiras no 
    - Atuação técnica do Ministério Público Federal perante o STF. role: "promotor".
    - Descrição DEVE começar com "Procurador-Geral da República (PGR)".
 3. ADVOGADO(A) DA TRIBUNA / REQUERENTE:
-   - Advogado constitucionalista sustentando oralmente pela parte autora. role: "advogado_defesa".
+   - Advogado constitucionalista que representa QUEM PROPÔS a ação. role: "advogado_defesa".
+   - Ele pede o que o autor pede: em ADI ou ADPF, a INCONSTITUCIONALIDADE da norma. Nunca o coloque defendendo a norma atacada; isso é papel da AGU.
    - Descrição DEVE começar com "Advogado da Tribuna".
 4. ADVOGADO-GERAL DA UNIÃO (AGU):
    - Defesa da norma ou ato administrativo impugnado. role: "assistente_acusacao".
@@ -762,7 +765,7 @@ async function generateJuryVotesForSession(sessionId: number, caseData: any, mes
 
 CASO: ${caseData.title}
 DESCRIÇÃO: ${caseData.description}
-FATOS: ${caseData.facts}
+FATOS: ${publicFacts(caseData.facts)}
 FUNDAMENTAÇÃO LEGAL: ${caseData.legalBasis}
 
 === HISTÓRICO COMPLETO DO JULGAMENTO ===
@@ -925,6 +928,11 @@ DIFICULDADE: ${selectedDifficulty.toUpperCase()}
 
 ${isSTF ? stfInstructions : difficultyInstructions[selectedDifficulty as keyof typeof difficultyInstructions]}
 ${campaignContext ? `\n${campaignContext}\n` : ""}
+CUIDADOS:
+- ${LEGAL_CITATION_RULE}
+- Escreva em português claro: quem lê deve entender quem pede o quê, contra quem e por quê. Sem gírias nem metáforas.
+- Defina quem é atingido e mantenha isso igual na descrição e nos fatos.
+
 FORMATO DE RESPOSTA (JSON):
 {
   "title": "Título curto e descritivo do caso (máximo 100 caracteres)",
@@ -1021,22 +1029,29 @@ FORMATO DE RESPOSTA (JSON):
 
   // Complementos do caso com concorrência limitada (padrão: 2). Evita
   // disparar 5 chamadas de IA ao mesmo tempo contra cotas gratuitas.
+  // Os prompts abaixo leem as datas da cronologia, para não se contradizerem.
+  const extrasData = { ...caseData };
   const secondaryTasks: Array<() => Promise<unknown>> = [
-    () => generateEvidencesForTrial(trialId, caseData).catch(err => console.error("[AVISO] Falha ao gerar provas:", err)),
-    () => generateDocumentsForTrial(trialId, caseData).catch(err => console.error("[AVISO] Falha ao gerar documentos:", err)),
-    () => generateTimelineAndPoliceReports(trialId, caseData).catch(err => console.error("[AVISO] Falha ao gerar cronologia:", err)),
-    () => generateHearingsForTrial(trialId, caseData).catch(err => console.error("[AVISO] Falha ao gerar histórico de audiências:", err)),
+    () => generateEvidencesForTrial(trialId, extrasData).catch(err => console.error("[AVISO] Falha ao gerar provas:", err)),
+    () => generateDocumentsForTrial(trialId, extrasData).catch(err => console.error("[AVISO] Falha ao gerar documentos:", err)),
+    () => generateHearingsForTrial(trialId, extrasData).catch(err => console.error("[AVISO] Falha ao gerar histórico de audiências:", err)),
   ];
 
   if (caseData.area === "veiculos_sinistros") {
     secondaryTasks.push(
-      () => generateVehicleHistoryForTrial(trialId, caseData).catch(err => console.error("[AVISO] Falha ao gerar histórico do veículo:", err))
+      () => generateVehicleHistoryForTrial(trialId, extrasData).catch(err => console.error("[AVISO] Falha ao gerar histórico do veículo:", err))
     );
   }
 
   // Em segundo plano: o jogador já pode ler o caso e escolher o papel enquanto
   // provas, documentos e cronologia ficam prontos.
-  const extras = runWithConcurrencyLimit(secondaryTasks, ENV.trialSecondaryConcurrency)
+  const extras = generateTimelineAndPoliceReports(trialId, caseData)
+    .then(async () => {
+      const dates = timelineDates((await db.getTrialById(trialId))?.timeline);
+      if (dates) extrasData.description = `${caseData.description}\n\nDATAS OFICIAIS (não contradiga):\n${dates}`;
+    })
+    .catch(err => console.error("[AVISO] Falha ao gerar cronologia:", err))
+    .then(() => runWithConcurrencyLimit(secondaryTasks, ENV.trialSecondaryConcurrency))
     .finally(() => pendingCaseExtras.delete(trialId));
   pendingCaseExtras.set(trialId, extras);
 
@@ -2216,7 +2231,9 @@ Decida AGORA:`;
         // Se não encontrou pelo nome, procurar pelo papel / contexto.
         if (!targetRole) {
           if (isSTF) {
-            if (
+            if (asksForPlaintiff(userMessage)) {
+              targetRole = 'advogado_defesa';
+            } else if (
               userMessage.includes('pgr') ||
               userMessage.includes('procurador-geral') ||
               userMessage.includes('procurador geral') ||
@@ -2233,11 +2250,9 @@ Decida AGORA:`;
             ) {
               targetRole = 'advogado_defesa';
             } else if (
-              userMessage.includes('agu') ||
-              userMessage.includes('advocacia-geral') ||
-              userMessage.includes('advocacia geral') ||
+              mentionsAGU(userMessage) ||
               userMessage.includes('requerido') ||
-              userMessage.includes('união')
+              /\bunião\b/.test(userMessage)
             ) {
               targetRole = 'assistente_acusacao';
             } else if (
@@ -2312,6 +2327,11 @@ Decida AGORA:`;
         }) as any;
 
         let speakingParticipant: any = namedParticipant || null;
+
+        if (!speakingParticipant && !targetRole && asksForClarification(userMessage)) {
+          const lastAI = [...messageHistory].reverse().find(m => m.isAI && m.role !== "sistema");
+          speakingParticipant = aiParticipants.find(p => p.name === lastAI?.senderName) || null;
+        }
 
         if (!speakingParticipant && targetRole) {
           // Se o usuário direcionou a fala para um papel:
@@ -2423,7 +2443,7 @@ ${isSTF ? `**SESSÃO PLENÁRIA DO STF — REGIMENTO E TERMINOLOGIA (IGNORE QUALQ
 - Se você é MINISTRO: profira VOTO condutor ou abra DIVERGÊNCIA, cite artigos da CF/88, trate os colegas como "eminente colega" e o Presidente como "Senhor Presidente". Pode pedir aparte ou vista dos autos.
 - Se você é PGR (role promotor): sustente oralmente pelo Ministério Público Federal como Procurador-Geral da República — nunca "Promotor de Justiça".
 - Se você é AGU (role assistente_acusacao): defenda a norma impugnada como Advogado-Geral da União — nunca "Assistente de Acusação".
-- Se você é advogado da tribuna (role advogado_defesa): sustente pela parte autora/requerente — nunca "defesa criminal".
+- Se você é advogado da tribuna (role advogado_defesa): sustente pela parte autora/requerente, que em ADI ou ADPF pede a INCONSTITUCIONALIDADE, mesmo que sua descrição diga outra coisa — nunca "defesa criminal".
 - Ao votar, use [VOTO] ou [DIVERGÊNCIA] e diga explicitamente "procedente" ou "improcedente" para permitir a apuração da maioria.
 ` : ''}
 
@@ -2514,7 +2534,8 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
         }
 
         // SISTEMA DE MÚLTIPLAS RESPOSTAS: Se a IA fez pergunta OU chamou outro personagem, gerar resposta automática
-        const aiAskedQuestion = /\?\s*$/.test(aiContent.trim()) || 
+        const aiRequest = requestPart(aiContent);
+        const aiAskedQuestion = Boolean(aiRequest) ||
                                 aiContent.toLowerCase().includes('gostaria de ouvir') ||
                                 aiContent.toLowerCase().includes('solicito que') ||
                                 aiContent.toLowerCase().includes('peço que') ||
@@ -2535,7 +2556,8 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
         
         if (aiAskedQuestion) {
           // Detectar para quem a pergunta foi feita
-          const aiContentLower = aiContent.toLowerCase();
+          const askedText = aiRequest || aiContent;
+          const aiContentLower = askedText.toLowerCase();
           let questionTarget: string | null = null;
           
           // Detectar papel específico - ORDEM IMPORTA (mais específico primeiro)
@@ -2552,7 +2574,7 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
             else if (aiContentLower.includes('vítima')) questionTarget = 'vitima';
             else if (aiContentLower.includes('jurado')) questionTarget = 'jurado';
             else if (aiContentLower.includes('pgr') || aiContentLower.includes('procurador-geral') || aiContentLower.includes('ministério público')) questionTarget = 'promotor';
-            else if (aiContentLower.includes('agu') || aiContentLower.includes('advocacia-geral')) questionTarget = 'assistente_acusacao';
+            else if (mentionsAGU(aiContentLower)) questionTarget = 'assistente_acusacao';
             else if (aiContentLower.includes('ministro') || aiContentLower.includes('ministra') || aiContentLower.includes('colega')) questionTarget = 'ministro';
             // Fallbacks genéricos (apenas se não encontrou acima)
             else if (aiContentLower.includes('defensor')) questionTarget = 'defensor_publico';
@@ -2570,7 +2592,7 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
           else if (aiContentLower.includes('vítima')) questionTarget = 'vitima';
           else if (aiContentLower.includes('jurado')) questionTarget = 'jurado';
           else if (aiContentLower.includes('pgr') || aiContentLower.includes('procurador-geral') || aiContentLower.includes('ministério público')) questionTarget = 'promotor';
-          else if (aiContentLower.includes('agu') || aiContentLower.includes('advocacia-geral')) questionTarget = 'assistente_acusacao';
+          else if (mentionsAGU(aiContentLower)) questionTarget = 'assistente_acusacao';
           else if (aiContentLower.includes('ministro') || aiContentLower.includes('ministra') || aiContentLower.includes('colega')) questionTarget = 'ministro';
           // Fallbacks genéricos (apenas se não encontrou acima)
           else if (aiContentLower.includes('defensor')) questionTarget = 'defensor_publico';
@@ -2584,12 +2606,12 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
           // No STF toda fala menciona "ministro" (que é a role do usuário).
           // Usar essa palavra solta como critério bloqueava TODA resposta
           // automática. O que importa é o DESTINATÁRIO, identificado pelo nome.
-          const namedAIResponder = resolveParticipantByName(aiContent, participants, {
+          const namedAIResponder = resolveParticipantByName(askedText, participants, {
             onlyAI: true,
             excludeNames: [speakerName],
           }) as any;
           const namedUserResponder = userParticipant
-            ? (resolveParticipantByName(aiContent, [userParticipant as any]) as any)
+            ? (resolveParticipantByName(askedText, [userParticipant as any]) as any)
             : null;
 
           let targetParticipant: any = namedAIResponder;

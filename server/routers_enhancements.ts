@@ -1,3 +1,4 @@
+import { publicFacts } from "./ai/case-facts";
 import { z } from "zod";
 import { protectedProcedure, router } from "./_core/trpc";
 import { invokeLLM } from "./_core/llm";
@@ -36,7 +37,7 @@ export const enhancementsRouter = router({
 
 Título: ${trial.title}
 Área: ${trial.area}
-Fatos: ${trial.facts}
+Fatos: ${publicFacts(trial.facts)}
 
 O evento deve:
 1. Ser realista e plausível
@@ -152,7 +153,7 @@ Retorne um JSON com:
         switch (input.category) {
           case "cena_crime":
             title = "Foto da Cena do Crime";
-            prompt = `Crie uma imagem realista da cena do crime para o caso: ${trial.title}. Fatos: ${trial.facts}. Estilo: fotografia forense, evidências marcadas, iluminação profissional.`;
+            prompt = `Crie uma imagem realista da cena do crime para o caso: ${trial.title}. Fatos: ${publicFacts(trial.facts)}. Estilo: fotografia forense, evidências marcadas, iluminação profissional.`;
             break;
           case "planta_baixa":
             title = "Planta Baixa do Local";

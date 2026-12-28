@@ -1,5 +1,6 @@
 import { invokeLLM } from "./_core/llm";
 import * as db from "./db";
+import { publicFacts, todayBR } from "./ai/case-facts";
 
 /**
  * Gera histórico de audiências anteriores para um caso
@@ -14,11 +15,18 @@ export async function generateHearingsForTrial(
 Título: ${trialData.title}
 Área: ${trialData.area}
 Descrição: ${trialData.description}
-Fatos: ${trialData.facts}
+Fatos: ${publicFacts(trialData.facts)}
+Data de hoje: ${todayBR()}
 
 === SUA MISSÃO ===
 Gere um histórico REALISTA de 2-4 audiências que já ocorreram ANTES do julgamento atual.
 
+${trialData.area === "stf_constitucional" ? `ATENÇÃO: é um processo do STF. Não há conciliação, réu nem testemunhas. Use apenas:
+- "inicial" - Despacho do relator admitindo a ação e pedindo informações
+- "instrucao" - Audiência pública com especialistas
+- "alegacoes_finais" - Sessão plenária anterior, que pode ter sido adiada por pedido de vista
+Ignore os exemplos abaixo que falem em testemunhas.
+` : ""}
 TIPOS DE AUDIÊNCIAS (escolha entre):
 - "inicial" - Audiência de conciliação ou primeira apresentação
 - "instrucao" - Audiência de instrução e julgamento

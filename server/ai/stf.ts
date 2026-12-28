@@ -148,10 +148,41 @@ function invertPosition(position: STFPosition): STFPosition {
   return position;
 }
 
+/** Frases em que o ministro de fato decide, e não apenas pergunta ou debate. */
+const DECISION_PATTERN = new RegExp(
+  [
+    "\\bvoto\\s+(?:pel[ao]|por|com|contra|no\\s+sentido)(?=\\s)",
+    "\\bmeu\\s+voto\\s+é(?=\\s)",
+    "\\b(?:nego|dou)\\s+provimento",
+    "\\bdeclaro\\s+a\\s+(?:in)?constitucionalidade",
+    "\\b(?:julgo|acolho|rejeito|defiro|indefiro)\\b[^.;\\n]{0,60}\\b(?:pedido|ação|ADI|ADC|ADPF|recurso|ordem|proced|improced|parcial)",
+    "\\b(?:acompanho|divirjo)\\b[^.\\n]{0,80}\\b(?:relator|voto\\s+condutor)",
+  ].join("|"),
+  "i",
+);
+
+function decisionSentence(text: string): string | undefined {
+  return (text.match(/[^.!?\n]+[.!?]?/g) ?? [])
+    .find(sentence => !sentence.endsWith("?") && DECISION_PATTERN.test(sentence));
+}
+
+function positionOfDecision(sentence: string): STFPosition {
+  if (PARCIAL_PATTERN.test(sentence) || /procedência\s+parcial/i.test(sentence)) return "parcial";
+  if (/improced|\brejeit|\bindefir|nego\s+provimento/i.test(sentence)) return "improcedente";
+  if (/proced[eê]n|\bacolho|\bdefiro|dou\s+provimento/i.test(sentence)) return "procedente";
+  if (/inconstitucional/i.test(sentence)) return "procedente";
+  if (/constitucionalidade|constitucional\b/i.test(sentence)) return "improcedente";
+  return "indefinido";
+}
+
 /** Infere a posição. Se a fala só disser "acompanho/divirjo o relator", usa a
  * posição já computada do relator para resolve-la. */
 export function inferPosition(text: string, relatorPosition?: STFPosition): STFPosition {
-  const explicit = inferExplicitPosition(text);
+  // O dispositivo vale mais que palavras soltas da fundamentação.
+  const decision = decisionSentence(text);
+  const decided = decision ? positionOfDecision(decision) : "indefinido";
+  if (decided !== "indefinido") return decided;
+  const explicit = decision ? "indefinido" : inferExplicitPosition(text);
   if (explicit !== "indefinido") return explicit;
   const alignment = alignmentOf(text);
   if (alignment === "acompanha" && relatorPosition && relatorPosition !== "indefinido") {
@@ -186,7 +217,8 @@ export function createSTFVoteFromSpeech(params: {
   const vista = VISTA_PATTERN.test(content);
   const position = inferPosition(content, params.relatorPosition);
 
-  if (!hasVoteMarker && !hasDivergence && !vista && position === "indefinido") {
+  // Citar "constitucional" ou "manter" numa pergunta não é votar.
+  if (!hasVoteMarker && !hasDivergence && !vista && (position === "indefinido" || !decisionSentence(content))) {
     return null;
   }
 
@@ -426,10 +458,16 @@ ${regras}
  * ([VOTO], [DIVERGÊNCIA]) têm prioridade; na falta deles, infere pela linguagem.
  */
 export function collectSTFVotes(
-  messages: Array<{ role?: string; content?: string | null; isAI?: boolean | null; senderName?: string | null }>,
+  messages: Array<{ id?: number; role?: string; content?: string | null; isAI?: boolean | null; senderName?: string | null }>,
   participants: Array<{ name?: string; isUser?: boolean | null; role?: string; description?: string }>,
-  structuredVotes: STFVote[] = [],
+  storedVotes: STFVote[] = [],
 ): STFVote[] {
+  // Versões anteriores gravavam perguntas como voto "inferido": descarta esses.
+  const structuredVotes = storedVotes.filter(vote => {
+    if (vote.origin !== "inferido" || vote.vista || vote.messageId == null) return true;
+    const speech = messages.find(m => m.id === vote.messageId)?.content;
+    return speech == null || Boolean(decisionSentence(String(speech)));
+  });
   const ministers = participants.filter(p => p.role === "ministro");
   const votes: STFVote[] = [];
   const seen = new Set<string>();
@@ -446,7 +484,9 @@ export function collectSTFVotes(
   } else if (relatorName) {
     for (const message of messages) {
       if (message.role === "ministro" && message.senderName === relatorName && message.content) {
-        const candidate = inferPosition(String(message.content));
+        const content = String(message.content);
+        if (!/\[\s*(?:VOTO|DIVERG[ÊE]NCIA)\s*\]/i.test(content) && !decisionSentence(content)) continue;
+        const candidate = inferPosition(content);
         if (candidate !== "indefinido") {
           relatorPosition = candidate;
           break;
@@ -499,7 +539,7 @@ export function collectSTFVotes(
     if (!relevant) continue;
     const position = inferPosition(relevant, relatorPosition);
     const vista = VISTA_PATTERN.test(relevant);
-    if (position === "indefinido" && !vista) continue;
+    if ((position === "indefinido" || !decisionSentence(relevant)) && !vista) continue;
     seen.add(participant.name || "");
     votes.push({
       ministerName: participant.name || "Ministro",

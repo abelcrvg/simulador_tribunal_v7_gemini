@@ -1,5 +1,6 @@
 import { ENV } from "../_core/env";
 import { AIProviderError } from "./errors";
+import { hasForeignScript, stripForeignScript } from "./speech-sanitizer";
 import {
   isProviderCoolingDown,
   isProviderUnstable,
@@ -108,7 +109,9 @@ export async function getAIStatus() {
 function normalizeStructuredContent(params: AIRequest, provider: AIProvider, result: AIResponse) {
   const message = result.choices[0].message;
   if (!wantsJson(params) || typeof message.content !== "string") return;
-  const cleaned = cleanJsonText(message.content);
+  const json = cleanJsonText(message.content);
+  // Alguns modelos soltam ideogramas no meio do texto em português.
+  const cleaned = hasForeignScript(json) ? stripForeignScript(json) : json;
   try {
     const parsed = JSON.parse(cleaned);
     const required = requestedSchema(params)?.required;

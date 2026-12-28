@@ -60,5 +60,16 @@ export const DEBATE_MEMORY_RULE = `
 - Reaja ao momento atual com a personalidade do seu personagem. Não transforme a fala em relatório do processo nem em lista de regras.
 `.trim();
 
+/** A tela é um celular e o usuário pode não ser da área jurídica. */
+export const SPEECH_STYLE_RULE = `
+=== TAMANHO E CLAREZA ===
+- Fale em até 100 palavras, em 1 ou 2 parágrafos curtos, sem Markdown. Votos fundamentados podem chegar a 180 palavras.
+- Responda à pergunta logo na primeira frase. Se ela puder ser respondida com "sim" ou "não", comece assim e explique.
+- Se pedirem palavras simples, explique como a alguém leigo, com um exemplo concreto em reais ou do dia a dia, sem artigos de lei e sem jargão.
+- Faça no máximo uma pergunta, a uma única pessoa. Não peça a alguém que defenda a tese contrária à dele.
+- Trate cada pessoa pelo cargo da lista e no gênero do nome dela.
+- Cite artigo de lei só quando tiver certeza do que ele diz, e nunca invente precedente nem número de processo.
+`.trim();
+
 /** Regras completas injetadas junto de qualquer histórico enviado ao modelo. */
-export const HISTORY_RULES = `${ATTRIBUTION_RULE}\n\n${DEBATE_MEMORY_RULE}`;
+export const HISTORY_RULES = `${ATTRIBUTION_RULE}\n\n${DEBATE_MEMORY_RULE}\n\n${SPEECH_STYLE_RULE}`;

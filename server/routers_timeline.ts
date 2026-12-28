@@ -1,6 +1,7 @@
 // Função auxiliar temporária para gerar cronologia e depoimentos policiais
 import { invokeLLM } from "./_core/llm";
 import * as db from "./db";
+import { publicFacts, todayBR } from "./ai/case-facts";
 
 export async function generateTimelineAndPoliceReports(trialId: number, caseData: any) {
   try {
@@ -15,7 +16,8 @@ Baseado no seguinte caso criminal FICTÍCIO, gere uma CRONOLOGIA COMPLETA dos ev
 CASO: ${caseData.title}
 ÁREA: ${caseData.area}
 DESCRIÇÃO: ${caseData.description}
-FATOS: ${caseData.facts}
+FATOS: ${publicFacts(caseData.facts)}
+DATA DE HOJE: ${todayBR()} (nenhum evento pode ser posterior)
 
 GERE:
 
@@ -86,11 +88,14 @@ Baseado no seguinte caso FICTÍCIO, gere uma CRONOLOGIA COMPLETA dos eventos com
 CASO: ${caseData.title}
 ÁREA: ${caseData.area}
 DESCRIÇÃO: ${caseData.description}
-FATOS: ${caseData.facts}
+FATOS: ${publicFacts(caseData.facts)}
+DATA DE HOJE: ${todayBR()} (nenhum evento pode ser posterior)
 
 GERE:
 
-1. **CRONOLOGIA COMPLETA** (do início ao processo judicial):
+${caseData.area === "stf_constitucional" ? `1. **CRONOLOGIA** de um processo no STF, em 6 a 8 eventos e nesta ordem: publicação da lei ou do ato, primeiras reações, protocolo da ação, distribuição ao relator, informações das autoridades, manifestação da AGU, parecer da PGR e inclusão em pauta.
+   - No STF NÃO existe citação de réu, audiência de conciliação nem audiência de instrução. Não as inclua.
+   - Nos relatos, use pessoas afetadas ou especialistas, com relatos posteriores à publicação da norma. personRole "autor" é quem ataca a norma e "reu" é quem a defende.` : `1. **CRONOLOGIA COMPLETA** (do início ao processo judicial):
    - Data e horário exato do evento principal (ex: "Exatamente às 22h15 de 15/03/2024, Débora estava na saída do shopping quando...")
    - Local específico onde ocorreu
    - Descrição narrativa do que aconteceu (como reportagem)
@@ -100,7 +105,7 @@ GERE:
    - Data da entrada do processo judicial
    - Data da citação do réu
    - Data da audiência de conciliação
-   - Data da audiência de instrução
+   - Data da audiência de instrução`}
 
 2. **RELATÓRIO DO CONTEXTO** (o que envolve o caso):
    - Descrição do ambiente/contexto onde ocorreu

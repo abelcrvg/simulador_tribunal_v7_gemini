@@ -1,3 +1,4 @@
+import { publicFacts } from "./ai/case-facts";
 import { z } from "zod";
 import { protectedProcedure, router } from "./_core/trpc";
 import { invokeLLM } from "./_core/llm";
@@ -92,7 +93,7 @@ export const voiceRouter = router({
 PERSONALIDADE: ${respondent.personality}
 CASO: ${trial.title}
 ÁREA: ${trial.area}
-FATOS: ${trial.facts}
+FATOS: ${publicFacts(trial.facts)}
 
 Responda de forma natural e em primeira pessoa como ${respondent.name}.
 Mantenha o tom profissional e jurídico.
