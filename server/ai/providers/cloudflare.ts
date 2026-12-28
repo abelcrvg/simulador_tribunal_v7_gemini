@@ -1,6 +1,7 @@
 import { ENV } from "../../_core/env";
 import { AIProviderError, isRetryableStatus } from "../errors";
 import { normalizeMessageForProvider } from "../normalize";
+import { withSchemaInstruction } from "../structured-output";
 import type { AIProvider, AIRequest } from "../types";
 import type { InvokeResult, Message } from "../../_core/llm";
 
@@ -81,7 +82,7 @@ export const cloudflareProvider: AIProvider = {
     }
 
     const model = configuredModel();
-    const messages = wantsJson(params) ? withJsonInstruction(params.messages) : params.messages;
+    const messages = wantsJson(params) ? withJsonInstruction(withSchemaInstruction(params).messages) : params.messages;
     const payload = {
       messages: messages.map(normalizeMessageForProvider),
       max_tokens: Math.min(params.maxTokens ?? params.max_tokens ?? DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),

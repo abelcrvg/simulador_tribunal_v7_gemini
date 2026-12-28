@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { ENV } from "../../_core/env";
 import { AIProviderError } from "../errors";
+import { clearProviderCooldowns } from "../cooldown";
 import { GROQ_FREE_MODELS, groqProvider } from "./groq";
 
 describe("Groq Provider (free tier)", () => {
@@ -9,6 +10,7 @@ describe("Groq Provider (free tier)", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
+    clearProviderCooldowns();
     ENV.groqApiKey = "gsk_test_key";
     ENV.groqModels = "";
   });
@@ -135,18 +137,31 @@ describe("Groq Provider (free tier)", () => {
     ).rejects.toThrow("GROQ_API_KEY is not configured");
   });
 
-  it("para no primeiro 429 sem girar modelos e gastar requisições", async () => {
+  it("429 pausa só o modelo no limite e usa os outros", async () => {
+    const used: string[] = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (_url: string, init: any) => {
+      used.push(JSON.parse(init.body).model);
+      return used.length === 1
+        ? response({ error: { message: "Rate limit reached" } }, { ok: false, status: 429, headers: { "retry-after": "60" } })
+        : response({ id: "x", choices: [{ index: 0, message: { role: "assistant", content: "ok" } }] });
+    });
+
+    for (let i = 0; i < 4; i++) await groqProvider.invoke({ messages: [{ role: "user", content: "Olá" }] });
+    expect(used.filter(model => model === used[0])).toHaveLength(1);
+  });
+
+  it("pedido grande demais não pausa a Groq nem o modelo", async () => {
     const fetchMock = vi.fn().mockImplementation(async () =>
       response(
-        { error: { message: "Rate limit reached" } },
-        { ok: false, status: 429, headers: { "retry-after": "60" } },
+        { error: { message: "Request too large for model: Limit 1000, Requested 1567" } },
+        { ok: false, status: 429, headers: { "retry-after": "858" } },
       ),
     );
     globalThis.fetch = fetchMock;
+    const call = () => groqProvider.invoke({ messages: [{ role: "user", content: "Olá" }] });
 
-    await expect(
-      groqProvider.invoke({ messages: [{ role: "user", content: "Olá" }] }),
-    ).rejects.toMatchObject({ status: 429 });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await expect(call()).rejects.toMatchObject({ status: 413 });
+    await expect(call()).rejects.toMatchObject({ status: 413 });
+    expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 });

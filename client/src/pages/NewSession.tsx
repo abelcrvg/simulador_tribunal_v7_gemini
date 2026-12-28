@@ -239,7 +239,8 @@ export default function NewSession() {
     if (!generatedTrial) return;
     setStep("creating");
     createSessionMutation.mutate({
-      trialId: generatedTrial.id,
+      // Rascunhos antigos podem ter um "id" em texto inventado pela IA.
+      trialId: typeof generatedTrial.id === "number" ? generatedTrial.id : generatedTrial.trialId,
       userRole: selectedRole,
       userName: userName.trim() || undefined,
     });

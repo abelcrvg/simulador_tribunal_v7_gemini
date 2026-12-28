@@ -7,6 +7,7 @@ import {
   markProviderHealthy,
   markProviderUnstable,
   providerCooldownRemainingMs,
+  providerUnstableUntil,
 } from "./cooldown";
 import { groqProvider } from "./providers/groq";
 import { openCodeProvider } from "./providers/opencode";
@@ -17,7 +18,7 @@ import { ollamaProvider } from "./providers/ollama";
 import { openAIProvider } from "./providers/openai";
 import { openRouterProvider } from "./providers/openrouter";
 import { cohereProvider, nvidiaProvider, sambanovaProvider } from "./providers/openai-compatible";
-import { cleanJsonText, wantsJson } from "./structured-output";
+import { cleanJsonText, requestedSchema, wantsJson } from "./structured-output";
 import type { AIProvider, AIProviderId, AIRequest, AIResponse } from "./types";
 
 // Provedores gratuitos com chave própria vêm primeiro: cada conta tem sua cota
@@ -109,7 +110,13 @@ function normalizeStructuredContent(params: AIRequest, provider: AIProvider, res
   if (!wantsJson(params) || typeof message.content !== "string") return;
   const cleaned = cleanJsonText(message.content);
   try {
-    JSON.parse(cleaned);
+    const parsed = JSON.parse(cleaned);
+    const required = requestedSchema(params)?.required;
+    // Nenhum campo pedido veio: a IA inventou outro formato.
+    if (
+      Array.isArray(required) && required.length > 0 && !Array.isArray(parsed) &&
+      !required.some(key => parsed?.[key] !== undefined)
+    ) throw new Error("formato inesperado");
   } catch {
     throw new AIProviderError({
       provider: provider.id,
@@ -164,7 +171,7 @@ async function attemptProvider(provider: AIProvider, params: AIRequest): Promise
       });
     }
     normalizeStructuredContent(params, provider, result);
-    if (Date.now() - startedAt > HEDGE_AFTER_MS) markProviderUnstable(provider.id);
+    if (Date.now() - startedAt > HEDGE_AFTER_MS) markProviderUnstable(provider.id, false);
     else markProviderHealthy(provider.id);
     console.log(`[AI Router] ${provider.name} respondeu com sucesso (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
     return result;
@@ -181,7 +188,8 @@ async function attemptProvider(provider: AIProvider, params: AIRequest): Promise
     } else if (status === 402) {
       // Passou a exigir pagamento: não é mais gratuita, não vale insistir.
       markProviderCooldown(provider.id, 6 * 60 * 60 * 1000);
-    } else {
+    } else if (status !== 413) {
+      // 413: só este pedido era grande demais; falas curtas continuam cabendo.
       markProviderUnstable(provider.id);
     }
     console.error(`[AI Router] ${provider.name} falhou: ${message}`);
@@ -193,7 +201,10 @@ export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse>
   const ordered = orderedProviders();
   const candidates = [
     ...ordered.filter(provider => !isProviderUnstable(provider.id)),
-    ...ordered.filter(provider => isProviderUnstable(provider.id)),
+    // Entre as instáveis, primeiro a que se recupera antes.
+    ...ordered
+      .filter(provider => isProviderUnstable(provider.id))
+      .sort((a, b) => providerUnstableUntil(a.id) - providerUnstableUntil(b.id)),
   ];
   const errors: string[] = [];
   const coolingDown: string[] = [];

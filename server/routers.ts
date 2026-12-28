@@ -1041,9 +1041,10 @@ FORMATO DE RESPOSTA (JSON):
   pendingCaseExtras.set(trialId, extras);
 
   return {
+    ...caseData,
+    // Depois do caso: a IA às vezes inventa um "id" (ex.: "ADI 1234").
     id: trialId,
     trialId,
-    ...caseData,
   };
 }
 // Função exportada para gerar trial (usado pelo multiplayer)

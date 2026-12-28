@@ -28,6 +28,7 @@ vi.mock("./_core/llm", () => {
     // --- Geração de caso STF ---
     if (userContent.includes("SUPREMO TRIBUNAL FEDERAL") && userContent.includes("Gere um caso")) {
       return { choices: [{ message: { content: JSON.stringify({
+        id: "ADI 9999", // a IA inventa campos fora do formato
         title: "ADI 9999 — Inconstitucionalidade da Lei Federal de Vigilância Digital",
         description: "Ação Direta de Inconstitucionalidade ajuizada pelo Conselho Federal da OAB questionando dispositivos da Lei nº 14.555/2023.",
         facts: "O art. 12 da Lei nº 14.555/2023 permite ao Executivo acessar metadados sem ordem judicial, violando o art. 5º, XII da CF/88.",
@@ -167,6 +168,7 @@ describe("🏛️ Fluxo STF — Integração Completa via tRPC", () => {
     expect(trial).toBeDefined();
     // O router retorna { id, trialId, ...caseData } para retrocompatibilidade
     const id = (trial as any).id ?? (trial as any).trialId;
+    expect(typeof id).toBe("number");
     expect(id).toBeGreaterThan(0);
     expect((trial as any).area).toBe("stf_constitucional");
     expect((trial as any).admiteJuri).toBe(false);

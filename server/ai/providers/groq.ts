@@ -1,4 +1,5 @@
 import { ENV } from "../../_core/env";
+import { DEFAULT_COOLDOWN_MS, isProviderCoolingDown, markProviderCooldown, providerCooldownRemainingMs } from "../cooldown";
 import { AIProviderError, isRetryableStatus } from "../errors";
 import {
   normalizeMessageForProvider,
@@ -106,9 +107,17 @@ export const groqProvider: AIProvider = {
     modelCursor = (start + 1) % models.length;
 
     let lastError: AIProviderError | undefined;
+    // Os limites da Groq são por modelo: um esgotado não impede os outros.
+    const limitedForMs: number[] = [];
+    let tooLarge = false;
 
     for (let attempt = 0; attempt < models.length; attempt++) {
       const model = models[(start + attempt) % models.length];
+      const cooldownKey = `groq:${model}`;
+      if (isProviderCoolingDown(cooldownKey)) {
+        limitedForMs.push(providerCooldownRemainingMs(cooldownKey));
+        continue;
+      }
 
       for (const withStructuredOutput of [true, false]) {
         try {
@@ -163,11 +172,14 @@ export const groqProvider: AIProvider = {
         } catch (error) {
           if (error instanceof AIProviderError) {
             lastError = error;
-            // 401/403/429 são da conta/chave ou da cota: girar de modelo só
-            // repete a mesma falha e pode consumir requisições. Devolve já
-            // para o roteador cair no próximo provedor gratuito.
-            if (error.status === 401 || error.status === 403 || error.status === 429) {
-              throw error;
+            // 401/403 são da chave: girar de modelo só repete a mesma falha.
+            if (error.status === 401 || error.status === 403) throw error;
+            if (error.status === 413 || (error.status === 429 && /request too large/i.test(error.message))) {
+              // Não cabe neste modelo, mas pedidos menores cabem: sem pausa.
+              tooLarge = true;
+            } else if (error.status === 429) {
+              markProviderCooldown(cooldownKey, error.retryAfterMs);
+              limitedForMs.push(error.retryAfterMs ?? DEFAULT_COOLDOWN_MS);
             }
             break; // erro específico do modelo: tenta o próximo
           }
@@ -183,6 +195,26 @@ export const groqProvider: AIProvider = {
           break;
         }
       }
+    }
+
+    if (tooLarge) {
+      throw new AIProviderError({
+        provider: "groq",
+        status: 413,
+        retryable: true,
+        message: "Groq: pedido grande demais para os modelos gratuitos disponíveis agora",
+        cause: lastError,
+      });
+    }
+    // Só pausa a Groq inteira quando todos os modelos estão no limite.
+    if (limitedForMs.length === models.length) {
+      throw new AIProviderError({
+        provider: "groq",
+        status: 429,
+        retryable: true,
+        retryAfterMs: Math.min(...limitedForMs),
+        message: lastError?.message ?? "Groq: todos os modelos gratuitos estão no limite",
+      });
     }
 
     throw lastError ?? new AIProviderError({

@@ -77,4 +77,18 @@ describe("velocidade do roteador", () => {
       properties: { a: { type: "string", nullable: true } },
     });
   });
+
+  it("passa para a próxima IA quando o JSON vem em outro formato", async () => {
+    globalThis.fetch = vi.fn(async (url: any) =>
+      ok(String(url).includes("groq") ? '{"audiencias":[]}' : '{"hearings":[1]}'),
+    ) as any;
+    const result = await invokeWithAIRouter({
+      messages: [{ role: "user", content: "oi" }],
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "h", schema: { type: "object", properties: { hearings: { type: "array" } }, required: ["hearings"] } },
+      },
+    });
+    expect(result.choices[0].message.content).toBe('{"hearings":[1]}');
+  });
 });
