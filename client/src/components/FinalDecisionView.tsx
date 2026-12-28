@@ -71,6 +71,15 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
     }
   }
 
+  // Sentença proferida pelo juiz da IA: vem como texto corrido em `verdict`.
+  if (!decision && session?.verdict) {
+    return (
+      <ScrollArea className="h-[60vh] pr-4">
+        <p className="text-sm whitespace-pre-wrap leading-relaxed">{session.verdict}</p>
+      </ScrollArea>
+    );
+  }
+
   // Se não há decisão ainda
   if (!decision) {
     if (!isSTF && userRole !== 'juiz') {

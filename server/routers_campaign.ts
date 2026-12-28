@@ -3,13 +3,48 @@ import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { invokeLLM } from "./_core/llm";
 import * as db from "./db";
 
+type CampaignCase = { title?: string; description?: string; connection?: string; consequences?: string };
+
+function parseStoryline(raw: unknown): { mainStory?: string; cases?: CampaignCase[] } {
+  try {
+    return JSON.parse(String(raw || "{}"));
+  } catch {
+    return {};
+  }
+}
+
+/** Caso em andamento da campanha, com o resultado se já houver sentença. */
+async function currentCaseState(progress: any) {
+  const session = progress?.currentSessionId != null
+    ? await db.getSessionById(progress.currentSessionId)
+    : null;
+  if (!session) return { sessionId: null, finished: false, verdict: null };
+
+  let verdict: string | null = session.verdict || null;
+  if (session.decisionDetails) {
+    try {
+      verdict = JSON.parse(session.decisionDetails).veredicto || verdict;
+    } catch {
+      // Mantém o texto da sentença.
+    }
+  }
+  return { sessionId: Number(session.id), finished: Boolean(verdict || session.decisionDetails), verdict };
+}
+
 /**
  * Router para funcionalidades de Modo Campanha
  */
 export const campaignRouter = router({
   // Listar todas as campanhas públicas
   list: publicProcedure.query(async () => {
-    return await db.getAllCampaigns();
+    // O banco semeado traz cópias idênticas da mesma campanha; mostra a original.
+    const byKey = new Map<string, any>();
+    for (const campaign of await db.getAllCampaigns()) {
+      const key = `${campaign.title}|${campaign.description}`;
+      const kept = byKey.get(key);
+      if (!kept || Number(campaign.id) < Number(kept.id)) byKey.set(key, campaign);
+    }
+    return Array.from(byKey.values());
   }),
 
   // Obter detalhes de uma campanha
@@ -142,7 +177,77 @@ Retorne um JSON com a estrutura:
   getProgress: protectedProcedure
     .input(z.object({ campaignId: z.number() }))
     .query(async ({ input, ctx }) => {
-      return await db.getCampaignProgress(ctx.user.id, input.campaignId);
+      const progress = await db.getCampaignProgress(ctx.user.id, input.campaignId);
+      if (!progress) return null;
+      return {
+        id: Number(progress.id),
+        status: String(progress.status),
+        currentCase: Number(progress.currentCase),
+        completedCases: Number(progress.completedCases),
+        currentCaseState: await currentCaseState(progress),
+      };
+    }),
+
+  // Gerar o caso atual a partir da história da campanha e abrir o julgamento
+  playCase: protectedProcedure
+    .input(z.object({ campaignId: z.number(), userRole: z.enum(["juiz", "promotor", "advogado_defesa"]) }))
+    .mutation(async ({ input, ctx }): Promise<{ sessionId: number }> => {
+      const campaign = await db.getCampaignById(input.campaignId);
+      const progress = await db.getCampaignProgress(ctx.user.id, input.campaignId);
+      if (!campaign || !progress) throw new Error("Inicie a campanha antes de jogar um caso.");
+      if (progress.status === "concluido") throw new Error("Esta campanha já foi concluída.");
+
+      // Nunca gera de novo um caso já aberto: retoma a mesma sessão.
+      const state = await currentCaseState(progress);
+      if (state.sessionId !== null) return { sessionId: state.sessionId };
+
+      const storyline = parseStoryline(campaign.storyline);
+      const current = storyline.cases?.[progress.currentCase - 1];
+      if (!current) throw new Error("Este caso não existe na história da campanha.");
+
+      const previous = JSON.parse(progress.decisions || "[]") as Array<{ caseNumber: number; verdict: string }>;
+      const context = [
+        "CASO DE CAMPANHA: o caso DEVE seguir esta história e manter os personagens recorrentes.",
+        `História central: ${storyline.mainStory || campaign.description}`,
+        `Caso ${progress.currentCase} de ${campaign.totalCases}: ${current.title}`,
+        `Enredo do caso: ${current.description}`,
+        current.connection ? `Ligação com os anteriores: ${current.connection}` : "",
+        ...previous.map(d => `Resultado do caso ${d.caseNumber} (respeite as consequências): ${String(d.verdict).slice(0, 600)}`),
+      ].filter(Boolean).join("\n");
+
+      const { generateTrialWithAI, appRouter } = await import("./routers");
+      const difficulty = campaign.difficulty === "expert" ? "dificil" : campaign.difficulty;
+      const trial = await generateTrialWithAI("penal", difficulty, ctx.user.id, context);
+      const { sessionId } = await appRouter.createCaller(ctx).session.create({
+        trialId: trial.trialId,
+        userRole: input.userRole,
+      });
+      await db.updateCampaignProgress(progress.id, { currentSessionId: sessionId } as any);
+      return { sessionId };
+    }),
+
+  // Registrar a sentença do caso atual e liberar o próximo
+  finishCase: protectedProcedure
+    .input(z.object({ campaignId: z.number() }))
+    .mutation(async ({ input, ctx }) => {
+      const campaign = await db.getCampaignById(input.campaignId);
+      const progress = await db.getCampaignProgress(ctx.user.id, input.campaignId);
+      if (!campaign || !progress) throw new Error("Progresso não encontrado");
+      const state = await currentCaseState(progress);
+      if (!state.finished) throw new Error("Conclua o julgamento, com sentença, antes de avançar.");
+
+      const decisions = JSON.parse(progress.decisions || "[]");
+      decisions.push({ caseNumber: progress.currentCase, verdict: state.verdict || "sentenciado", keyChoices: [] });
+      const completed = progress.currentCase >= campaign.totalCases;
+      const currentCase = completed ? progress.currentCase : progress.currentCase + 1;
+      await db.updateCampaignProgress(progress.id, {
+        currentCase,
+        completedCases: progress.completedCases + 1,
+        decisions: JSON.stringify(decisions),
+        currentSessionId: null,
+        ...(completed ? { status: "concluido", completedAt: new Date() } : {}),
+      } as any);
+      return { currentCase, completed };
     }),
 
   // Avançar para o próximo caso

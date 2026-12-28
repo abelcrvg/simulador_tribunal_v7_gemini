@@ -1,6 +1,11 @@
 import { ENV } from "../../_core/env";
 import { AIProviderError } from "../errors";
 
+/** Ollama rodando no próprio aparelho não usa chave nem tem cota. */
+function isLocal(): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(ENV.ollamaBaseUrl);
+}
+
 function text(content: any): string {
   if (typeof content === "string") return content;
 
@@ -25,7 +30,7 @@ function cleanJson(value: string): string {
 
 export const ollamaProvider: any = {
   id: "ollama",
-  name: "Ollama Cloud / Gemma 4",
+  name: "Ollama",
 
   capabilities: {
     chat: true,
@@ -37,14 +42,14 @@ export const ollamaProvider: any = {
 
   isConfigured() {
     return Boolean(
-      ENV.ollamaApiKey &&
+      (ENV.ollamaApiKey || isLocal()) &&
       ENV.ollamaBaseUrl &&
       ENV.ollamaModel
     );
   },
 
   async invoke(params: any) {
-    if (!ENV.ollamaApiKey) {
+    if (!ENV.ollamaApiKey && !isLocal()) {
       throw new AIProviderError({
         provider: "ollama",
         message: "OLLAMA_API_KEY não configurada",
@@ -115,18 +120,17 @@ ${JSON.stringify(schema)}
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization:
-              `Bearer ${ENV.ollamaApiKey}`,
+            ...(ENV.ollamaApiKey ? { Authorization: `Bearer ${ENV.ollamaApiKey}` } : {}),
           },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(isLocal() ? 300_000 : 30_000),
         }
       );
     } catch (error) {
       throw new AIProviderError({
         provider: "ollama",
         message:
-          `Falha de conexão com Ollama Cloud: ${
+          `Falha de conexão com Ollama: ${
             error instanceof Error
               ? error.message
               : String(error)
@@ -142,7 +146,7 @@ ${JSON.stringify(schema)}
         provider: "ollama",
         status: response.status,
         message:
-          `Ollama Cloud ${response.status}: ${body}`,
+          `Ollama ${response.status}: ${body}`,
         retryable: true,
       });
     }

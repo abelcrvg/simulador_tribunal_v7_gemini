@@ -52,7 +52,9 @@ O participante controlado pelo usuário é ${params.userName} (${params.userRole
 
 REGRAS DA FALA (campo "speech"):
 - Escreva APENAS o texto falado pelo participante escolhido em "speakerRole"/"speakerName".
-- A fala deve ser realista, em PORTUGUÊS DO BRASIL, coerente com a personalidade, o cargo e o histórico desse participante.
+- A fala deve reagir DIRETAMENTE à última mensagem do histórico, não soltar discurso genérico nem repetir tese decorada.
+- Se a última fala tratou de rito ou autoridade, responda isso primeiro; só entre no mérito se a fala tiver trazido o mérito à discussão.
+- Seja realista, em PORTUGUÊS DO BRASIL, coerente com a personalidade, o cargo e o histórico desse participante.
 - Use os NOMES REAIS da lista acima; nunca use placeholders como "[nome]", "[CPF]" ou "[número do processo]".
 - Nunca inclua falas de outros personagens, nunca escreva "Juiz:", "Promotor:" ou prefixos semelhantes, e nunca descreva a cena entre aspas.
 - Nunca inclua metadados, JSON, Markdown, blocos de código, explicações, traduções ou texto de sistema.

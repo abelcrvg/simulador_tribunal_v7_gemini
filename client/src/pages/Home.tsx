@@ -36,11 +36,9 @@ export default function Home() {
                   <Link href="/minhas-sessoes">
                     <Button variant="outline" className="min-h-[44px] px-4">Minhas Sessões</Button>
                   </Link>
-                  <Link href="/multiplayer">
-                    <Button variant="outline" className="min-h-[44px] px-4 gap-2">
-                      <Users className="h-4 w-4" /> Multiplayer
-                    </Button>
-                  </Link>
+                  <Button variant="outline" className="min-h-[44px] px-4 gap-2" disabled>
+                    <Users className="h-4 w-4" /> Multiplayer (em breve)
+                  </Button>
                   <Link href="/configuracoes">
                     <Button variant="outline" className="min-h-[44px] px-4 gap-2">
                       <Settings className="h-4 w-4" /> Configurações

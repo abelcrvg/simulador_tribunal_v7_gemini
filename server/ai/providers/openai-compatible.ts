@@ -5,6 +5,7 @@ import {
   normalizeMessageForProvider,
   normalizeResponseFormatForProvider,
 } from "../normalize";
+import { withSchemaInstruction } from "../structured-output";
 import type { AIProvider, AIProviderId, AIRequest } from "../types";
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -101,7 +102,7 @@ function createOpenAICompatibleProvider(config: OpenAICompatibleConfig): AIProvi
                 "content-type": "application/json",
                 authorization: `Bearer ${apiKey}`,
               },
-              body: JSON.stringify(payloadFor(params, model, withStructuredOutput)),
+              body: JSON.stringify(payloadFor(withStructuredOutput ? params : withSchemaInstruction(params), model, withStructuredOutput)),
               signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
             });
 

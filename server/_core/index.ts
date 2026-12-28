@@ -12,7 +12,7 @@ import { initializeSocketIO } from "./socket";
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
     const server = net.createServer();
-    server.listen(port, "0.0.0.0", () => {
+    server.listen(port, HOST, () => {
       server.close(() => resolve(true));
     });
     server.on("error", () => resolve(false));
@@ -27,6 +27,10 @@ async function findAvailablePort(startPort: number = 3000): Promise<number> {
   }
   throw new Error(`No available port found starting from ${startPort}`);
 }
+
+// O login local não tem senha: por padrão só o próprio aparelho acessa.
+// Use HOST=0.0.0.0 para liberar, por sua conta, a outros aparelhos da rede.
+const HOST = process.env.HOST || "127.0.0.1";
 
 async function startServer() {
   const app = express();
@@ -61,7 +65,7 @@ async function startServer() {
   // Inicializar Socket.IO
   initializeSocketIO(server);
 
-  server.listen(port, () => {
+  server.listen(port, HOST, () => {
     console.log(`Server running on http://localhost:${port}/`);
   });
 }

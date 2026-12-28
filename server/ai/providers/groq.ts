@@ -4,6 +4,7 @@ import {
   normalizeMessageForProvider,
   normalizeResponseFormatForProvider,
 } from "../normalize";
+import { withSchemaInstruction } from "../structured-output";
 import type { AIProvider, AIRequest } from "../types";
 import type { InvokeResult } from "../../_core/llm";
 
@@ -117,7 +118,7 @@ export const groqProvider: AIProvider = {
               "content-type": "application/json",
               authorization: `Bearer ${apiKey}`,
             },
-            body: JSON.stringify(payloadFor(params, model, withStructuredOutput)),
+            body: JSON.stringify(payloadFor(withStructuredOutput ? params : withSchemaInstruction(params), model, withStructuredOutput)),
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           });
 

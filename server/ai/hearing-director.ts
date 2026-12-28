@@ -1,4 +1,9 @@
 import type { AIRequest } from "./types";
+import {
+  HISTORY_RULES,
+  formatHistoryForAI,
+  formatMessageForAI,
+} from "./history-format";
 
 export type HearingAction =
   | "fala"
@@ -81,22 +86,8 @@ function buildParticipantsContext(
 }
 
 function buildMessagesContext(messages: any[]): string {
-  const relevantMessages = messages
-    .filter((message: any) => message.role !== "sistema")
-    .slice(-24);
-
-  if (relevantMessages.length === 0) {
-    return "Nenhuma fala anterior.";
-  }
-
-  return relevantMessages
-    .map((message: any, index: number) => {
-      const role = normalizeText(message.role);
-      const content = normalizeText(message.content);
-
-      return `${index + 1}. [${role}] ${content}`;
-    })
-    .join("\n\n");
+  // Origem explícita: no STF, role "ministro" pertence a dez IAs e ao usuário.
+  return formatHistoryForAI(messages, 40);
 }
 
 function buildEvidenceContext(evidences: any[]): string {
@@ -164,7 +155,7 @@ export function buildHearingDirectorPrompt(
   const lastMessage = realMessages.slice(-1)[0];
 
   const lastMessageText = lastMessage
-    ? `[${normalizeText(lastMessage.role)}] ${normalizeText(lastMessage.content)}`
+    ? formatMessageForAI(lastMessage)
     : "Nenhuma fala anterior.";
 
   // A instância é a fonte autoritativa: sessões antigas podem não ter a área
@@ -206,6 +197,19 @@ Dinâmica Processual do Plenário do STF:
    - Discussão sobre modulação de efeitos e fixação da tese de repercussão geral.
 3. O usuário é o participante ${normalizeText(userName)} (Papel: ${normalizeText(userRole)}). Quando houver oportunidade para ele votar ou debater, use a ação "passar_palavra" com targetRole: "usuario".
 ` : ""}
+
+============================================================
+RITO PROCESSUAL X LIBERDADE CÊNICA
+============================================================
+
+O rito processual define ETAPAS, não uma fila rígida de falas.
+Na instrução, ouçam testemunhas e peritos; nos debates, confrontem
+teses; ao final, decidam. Dentro da etapa atual, porém, qualquer
+participante pode falar, interromper, objetar, pedir aparte ou
+reagir conforme sua personalidade.
+
+Respeite a etapa sem transformar a cena em coreografia: uma audiência
+realista tem hesitação, contradita, apartes e reações humanas.
 
 ============================================================
 PRINCÍPIO CENTRAL
@@ -344,6 +348,8 @@ ${buildAppealContext(appeal)}
 
 ÚLTIMAS FALAS:
 ${buildMessagesContext(messages)}
+
+${HISTORY_RULES}
 
 ÚLTIMA MENSAGEM:
 ${lastMessageText}

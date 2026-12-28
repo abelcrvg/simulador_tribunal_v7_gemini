@@ -16,6 +16,7 @@ const KEYS = [
   ["OPENROUTER_API_KEY", "OpenRouter"],
   ["SAMBANOVA_API_KEY", "SambaNova"],
   ["COHERE_API_KEY", "Cohere"],
+  ["OLLAMA_API_KEY", "Ollama (nuvem)"],
 ];
 
 if (!existsSync(envPath)) {
@@ -108,8 +109,8 @@ try {
   // Windows/Termux podem ignorar permissões POSIX.
 }
 
-console.log("\nPronto. Chaves configuradas neste computador:");
+console.log("\nPronto. Chaves configuradas neste aparelho:");
 for (const [name, label] of KEYS) {
   console.log(`- ${label}: ${currentValue(name) ? "sim" : "não"}`);
 }
-console.log("\nAgora rode: npm run dev");
+console.log("\nAgora rode: bash iniciar.sh");

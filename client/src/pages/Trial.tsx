@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -6,7 +6,7 @@ import { Scale, Loader2, ArrowLeft, Send, Info, FileText, Users, Car, FileStack,
 import { APP_TITLE, getLoginUrl } from "@/const";
 import { Link, useParams, useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
-import { displayText, messageScrollKey, publicNarrative, shouldAutoScrollMessages } from "@/lib/trial";
+import { displayText, publicNarrative } from "@/lib/trial";
 import { Streamdown } from "streamdown";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -873,8 +873,65 @@ export default function Trial() {
   const [confrontText, setConfrontText] = useState("");
   const utils = trpc.useUtils();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const lastMessageScrollKeyRef = useRef<string | null>(null);
-  const stickToBottomRef = useRef(true);
+  const scrollViewportRef = useRef<HTMLElement | null>(null);
+  const scrollHandlerRef = useRef<(() => void) | null>(null);
+  const isAtBottomRef = useRef(true);
+  const forceScrollRef = useRef(false);
+
+  const scrollToBottom = useCallback((force = false) => {
+    // Só desce automaticamente se o usuário estiver no fim (ou se ele mesmo
+    // acabou de enviar/continuar). Isso preserva a leitura de falas antigas
+    // quando o polling de 5s troca a referência do array de mensagens.
+    if (!force && !isAtBottomRef.current) return;
+    const root = scrollRef.current as HTMLElement | null;
+    const viewport =
+      scrollViewportRef.current ||
+      root?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]") ||
+      root;
+    if (!viewport) return;
+    viewport.scrollTop = viewport.scrollHeight;
+    isAtBottomRef.current = true;
+    forceScrollRef.current = false;
+  }, []);
+
+  const attachScrollViewport = useCallback((node: HTMLDivElement | null) => {
+    scrollRef.current = node;
+
+    if (scrollViewportRef.current && scrollHandlerRef.current) {
+      scrollViewportRef.current.removeEventListener("scroll", scrollHandlerRef.current);
+      scrollViewportRef.current = null;
+      scrollHandlerRef.current = null;
+    }
+
+    // O ref do ScrollArea aponta para o Root; o elemento rolável é o Viewport.
+    const viewport =
+      node?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]") || node;
+    if (!viewport) return;
+
+    const handleScroll = () => {
+      const distanceFromBottom =
+        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      if (distanceFromBottom <= 48) {
+        isAtBottomRef.current = true;
+      } else {
+        // O usuário subiu: cancela qualquer descida forçada pendente.
+        isAtBottomRef.current = false;
+        forceScrollRef.current = false;
+      }
+    };
+
+    viewport.addEventListener("scroll", handleScroll, { passive: true });
+    scrollViewportRef.current = viewport;
+    scrollHandlerRef.current = handleScroll;
+    handleScroll();
+    if (forceScrollRef.current) scrollToBottom(true);
+  }, [scrollToBottom]);
+
+  useEffect(() => () => {
+    const viewport = scrollViewportRef.current;
+    const handler = scrollHandlerRef.current;
+    if (viewport && handler) viewport.removeEventListener("scroll", handler);
+  }, []);
 
   const { data: session, isLoading: sessionLoading } = trpc.session.getById.useQuery(
     { id: sessionId },
@@ -1013,6 +1070,8 @@ export default function Trial() {
     if (!message.trim() || isSending) return;
 
     setIsSending(true);
+    // Ação explícita do usuário: pode descer mesmo que ele estivesse lendo.
+    forceScrollRef.current = true;
     sendMutation.mutate({
       sessionId,
       content: message.trim(),
@@ -1028,6 +1087,8 @@ export default function Trial() {
 
   const continuarJulgamento = trpc.message.continuar.useMutation({
     onSuccess: () => {
+      // A fala pode ter encerrado o caso: atualiza status e veredicto.
+      void utils.session.getById.invalidate({ id: sessionId });
       void utils.message.list.invalidate({ sessionId });
       void refetchStfTally();
     },
@@ -1057,6 +1118,8 @@ export default function Trial() {
     }
 
     setIsDebouncing(true);
+    // "Continuar" também é uma ação explícita: mostra a nova fala ao usuário.
+    forceScrollRef.current = true;
     continuarJulgamento.mutate({ sessionId });
 
     setTimeout(() => {
@@ -1064,43 +1127,15 @@ export default function Trial() {
     }, 2000);
   };
 
-  useEffect(() => {
-    const root = scrollRef.current as HTMLElement | null;
-    const viewport =
-      root?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]") || root;
-    if (!viewport) return;
-
-    const updateStickiness = () => {
-      const distanceFromBottom =
-        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
-      stickToBottomRef.current = distanceFromBottom < 160;
-    };
-    updateStickiness();
-    viewport.addEventListener("scroll", updateStickiness, { passive: true });
-    return () => viewport.removeEventListener("scroll", updateStickiness);
-  }, [session?.id, trial?.id]);
+  // Dependemos apenas do id da última mensagem: um refetch com o mesmo id não
+  // deve jogar a conversa para baixo enquanto o usuário lê o histórico.
+  const lastMessageId =
+    messages && messages.length > 0 ? messages[messages.length - 1].id : null;
 
   useEffect(() => {
-    // O polling cria um array novo a cada 5s mesmo sem mensagem nova. Só
-    // rola quando a última mensagem realmente muda e o usuário já estava
-    // perto do fim (ou na primeira abertura), sem puxar quem está lendo acima.
-    const nextKey = messageScrollKey(messages);
-    const previousKey = lastMessageScrollKeyRef.current;
-    if (!shouldAutoScrollMessages(previousKey, nextKey, stickToBottomRef.current)) {
-      if (nextKey) lastMessageScrollKeyRef.current = nextKey;
-      return;
-    }
-    lastMessageScrollKeyRef.current = nextKey;
-
-    const root = scrollRef.current as HTMLElement | null;
-    const viewport =
-      root?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]") || root;
-    if (viewport) {
-      requestAnimationFrame(() => {
-        viewport.scrollTop = viewport.scrollHeight;
-      });
-    }
-  }, [messages]);
+    if (lastMessageId == null) return;
+    scrollToBottom(forceScrollRef.current);
+  }, [lastMessageId, scrollToBottom]);
 
   if (authLoading || sessionLoading || trialLoading) {
     return (
@@ -1280,7 +1315,14 @@ export default function Trial() {
                         ))}
                       </div>
                     ) : (
-                      <p className="text-center text-muted-foreground py-8">Nenhum voto disponível.</p>
+                      <div className="text-center py-8 space-y-4">
+                        <p className="text-muted-foreground">
+                          {session.userRole === "juiz"
+                            ? "O júri ainda não votou."
+                            : "O júri ainda não votou. Só o juiz pode abrir a votação."}
+                        </p>
+                        {session.userRole === "juiz" && <SolicitarVotacaoButton sessionId={sessionId} />}
+                      </div>
                     )}
                   </ScrollArea>
                 </DialogContent>
@@ -1744,7 +1786,7 @@ export default function Trial() {
           </Dialog>
 
           {/* Messages Area - OCUPA O RESTO DA TELA */}
-          <ScrollArea className="flex-1 min-h-0 pr-4" ref={scrollRef}>
+          <ScrollArea className="flex-1 min-h-0 pr-4" ref={attachScrollViewport}>
             <div className="space-y-4 p-3 pb-24">
               {messages?.map((msg) => {
                 const isUser = !msg.isAI;
@@ -1935,7 +1977,10 @@ export default function Trial() {
                     size="sm"
                     disabled={proclamarMutation.isPending || session?.status === 'concluido'}
                     className="h-7 text-[11px] px-2.5 py-0 border-fuchsia-500 dark:border-fuchsia-700 bg-fuchsia-100/70 dark:bg-fuchsia-950/50 hover:bg-fuchsia-200 dark:hover:bg-fuchsia-900 shrink-0 font-semibold"
-                    onClick={() => proclamarMutation.mutate({ sessionId })}
+                    onClick={() => {
+                      forceScrollRef.current = true;
+                      proclamarMutation.mutate({ sessionId });
+                    }}
                   >
                     {proclamarMutation.isPending ? '⏳ Proclamando...' : '🏛️ Proclamar Resultado'}
                   </Button>
@@ -1986,7 +2031,7 @@ export default function Trial() {
 
             {/* Continuar Julgamento Compacto */}
             <div className="flex flex-col gap-1">
-              {session.verdict ? (
+              {session.verdict || session.decisionDetails ? (
                 <Button
                   variant="default"
                   className="w-full h-9 gap-2 bg-green-600 hover:bg-green-700 text-sm"

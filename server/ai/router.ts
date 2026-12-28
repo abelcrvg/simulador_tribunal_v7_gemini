@@ -9,6 +9,7 @@ import { ollamaProvider } from "./providers/ollama";
 import { openAIProvider } from "./providers/openai";
 import { openRouterProvider } from "./providers/openrouter";
 import { cohereProvider, nvidiaProvider, sambanovaProvider } from "./providers/openai-compatible";
+import { cleanJsonText, wantsJson } from "./structured-output";
 import type { AIProvider, AIProviderId, AIRequest, AIResponse } from "./types";
 
 // Provedores gratuitos com chave própria vêm primeiro: cada conta tem sua cota
@@ -27,6 +28,14 @@ const providers: AIProvider[] = [
   openAIProvider,
   manusProvider,
 ];
+
+// OpenAI e Manus cobram por uso: só entram na cadeia com ALLOW_PAID_AI=true.
+const PAID_PROVIDERS = new Set<AIProviderId>(["openai", "manus"]);
+
+function availableProviders(): AIProvider[] {
+  if (process.env.ALLOW_PAID_AI === "true") return providers;
+  return providers.filter(provider => !PAID_PROVIDERS.has(provider.id));
+}
 
 function preferredProvider(): AIProviderId | "auto" {
   const value = process.env.AI_PROVIDER?.trim().toLowerCase();
@@ -52,11 +61,12 @@ function preferredProvider(): AIProviderId | "auto" {
 // escolhido assume a dianteira; os demais gratuitos continuam logo atrás.
 function orderedProviders(): AIProvider[] {
   const preferred = preferredProvider();
-  if (preferred === "auto") return providers;
+  const available = availableProviders();
+  if (preferred === "auto") return available;
 
   return [
-    ...providers.filter(p => p.id === preferred),
-    ...providers.filter(p => p.id !== preferred),
+    ...available.filter(p => p.id === preferred),
+    ...available.filter(p => p.id !== preferred),
   ];
 }
 
@@ -66,6 +76,40 @@ export function getAIProviders() {
     name: provider.name,
     capabilities: provider.capabilities,
   }));
+}
+
+/** Situação de cada IA para a tela de Configurações. Nunca devolve chaves. */
+export async function getAIStatus() {
+  return Promise.all(
+    orderedProviders().map(async provider => ({
+      id: provider.id,
+      name: provider.name,
+      configured: Boolean(await provider.isConfigured({ messages: [] })),
+      cooldownSeconds: isProviderCoolingDown(provider.id)
+        ? Math.ceil(providerCooldownRemainingMs(provider.id) / 1000)
+        : 0,
+    })),
+  );
+}
+
+/**
+ * Pedidos estruturados precisam devolver JSON legível. JSON cortado ou com
+ * texto em volta derrubava a geração do caso em vez de passar à próxima IA.
+ */
+function normalizeStructuredContent(params: AIRequest, provider: AIProvider, result: AIResponse) {
+  const message = result.choices[0].message;
+  if (!wantsJson(params) || typeof message.content !== "string") return;
+  const cleaned = cleanJsonText(message.content);
+  try {
+    JSON.parse(cleaned);
+  } catch {
+    throw new AIProviderError({
+      provider: provider.id,
+      retryable: true,
+      message: `${provider.name} retornou JSON inválido ou incompleto`,
+    });
+  }
+  message.content = cleaned;
 }
 
 function hasUsableContent(result: AIResponse): boolean {
@@ -109,6 +153,7 @@ export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse>
           message: `${provider.name} retornou resposta vazia`,
         });
       }
+      normalizeStructuredContent(params, provider, result);
       console.log(`[AI Router] ${provider.name} respondeu com sucesso`);
       return result;
     } catch (error) {

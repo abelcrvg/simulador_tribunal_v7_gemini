@@ -20,36 +20,29 @@ export default function CampaignPlay() {
     { enabled: campaignIdNum > 0 }
   );
 
-  const { data: progress } = trpc.campaign.getProgress.useQuery(
+  const { data: progress, refetch: refetchProgress } = trpc.campaign.getProgress.useQuery(
     { campaignId: campaignIdNum },
     { enabled: isAuthenticated && campaignIdNum > 0 }
   );
 
   const [caseError, setCaseError] = useState<string | null>(null);
+  const [userRole, setUserRole] = useState<"juiz" | "promotor" | "advogado_defesa">("juiz");
 
-  const generateCaseMutation = trpc.trial.generate.useMutation({
-    onSuccess: data => {
-      setCaseError(null);
-      // Criar sessão e redirecionar para o julgamento
-      createSessionMutation.mutate({
-        trialId: data.id ?? data.trialId,
-        userRole: "juiz", // Pode ser escolhido pelo usuário depois
-      });
-    },
+  const playCase = trpc.campaign.playCase.useMutation({
+    onSuccess: data => setLocation(`/julgamento/${data.sessionId}`),
     onError: error => {
       setCaseError(error.message || "Não foi possível gerar o caso da campanha.");
       toast.error(`Erro ao gerar caso: ${error.message}`);
     },
   });
 
-  const createSessionMutation = trpc.session.create.useMutation({
-    onSuccess: data => {
-      setLocation(`/julgamento/${data.id}`);
+  const finishCase = trpc.campaign.finishCase.useMutation({
+    onSuccess: async data => {
+      await refetchProgress();
+      if (data.completed) toast.success("Campanha concluída!");
+      else setLocation(`/campanha/${campaignIdNum}/caso/${data.currentCase}`);
     },
-    onError: error => {
-      setCaseError(error.message || "Não foi possível iniciar o julgamento.");
-      toast.error(`Erro ao iniciar julgamento: ${error.message}`);
-    },
+    onError: error => toast.error(error.message),
   });
 
   if (authLoading || campaignLoading) {
@@ -81,11 +74,13 @@ export default function CampaignPlay() {
   const storyline = JSON.parse(campaign.storyline || "{}");
   const currentCaseData = storyline.cases?.[caseNum - 1];
 
+  const caseState = progress?.currentCaseState;
+  const campaignDone = progress?.status === "concluido";
+  const isCurrent = progress?.currentCase === caseNum;
+
   const handleStartCase = () => {
     setCaseError(null);
-    generateCaseMutation.mutate({
-      area: "penal", // Será determinado pela IA
-    });
+    playCase.mutate({ campaignId: campaignIdNum, userRole });
   };
 
   return (
@@ -153,21 +148,44 @@ export default function CampaignPlay() {
                 </div>
               )}
 
-              <Button
-                onClick={handleStartCase}
-                disabled={generateCaseMutation.isPending || createSessionMutation.isPending}
-                className="w-full"
-                size="lg"
-              >
-                {generateCaseMutation.isPending || createSessionMutation.isPending ? (
-                  <>
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    Gerando caso...
-                  </>
-                ) : (
-                  "Iniciar Julgamento"
-                )}
-              </Button>
+              {campaignDone ? (
+                <p className="font-semibold text-center">🏆 Campanha concluída</p>
+              ) : !isCurrent ? (
+                <Button
+                  className="w-full"
+                  size="lg"
+                  onClick={() => setLocation(progress ? `/campanha/${campaignIdNum}/caso/${progress.currentCase}` : "/campanhas")}
+                >
+                  {progress ? "Ir para o caso atual" : "Iniciar a campanha"}
+                </Button>
+              ) : caseState?.finished ? (
+                <Button className="w-full" size="lg" onClick={() => finishCase.mutate({ campaignId: campaignIdNum })} disabled={finishCase.isPending}>
+                  {caseNum >= campaign.totalCases ? "Concluir campanha" : "Registrar sentença e ir ao próximo caso"}
+                </Button>
+              ) : caseState?.sessionId != null ? (
+                <Button className="w-full" size="lg" onClick={() => setLocation(`/julgamento/${caseState.sessionId}`)}>
+                  Continuar julgamento
+                </Button>
+              ) : (
+                <div className="space-y-3">
+                  <label className="block text-sm font-semibold" htmlFor="campaign-role">Seu papel</label>
+                  <select
+                    id="campaign-role"
+                    className="w-full p-3 border rounded bg-background"
+                    value={userRole}
+                    onChange={e => setUserRole(e.target.value as typeof userRole)}
+                  >
+                    <option value="juiz">Juiz</option>
+                    <option value="promotor">Promotor</option>
+                    <option value="advogado_defesa">Advogado de defesa</option>
+                  </select>
+                  <Button onClick={handleStartCase} disabled={playCase.isPending} className="w-full" size="lg">
+                    {playCase.isPending ? (
+                      <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Gerando caso...</>
+                    ) : "Iniciar Julgamento"}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>
