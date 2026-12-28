@@ -8,6 +8,8 @@ import { trpc } from "@/lib/trpc";
 import { Badge } from "@/components/ui/badge";
 
 const roleLabels: Record<string, string> = {
+  ministro: "Ministro do STF",
+  desembargador: "Desembargador",
   juiz: "Juiz",
   advogado_defesa: "Advogado de Defesa",
   promotor: "Promotor",
@@ -84,7 +86,7 @@ export default function MySessions() {
     <div className="min-h-screen flex flex-col bg-muted/30">
       {/* Header */}
       <header className="border-b bg-card">
-        <div className="container py-4 flex items-center justify-between">
+        <div className="container py-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
             <Scale className="h-8 w-8 text-primary" />
             <h1 className="text-2xl font-bold">{APP_TITLE}</h1>
@@ -145,7 +147,7 @@ export default function MySessions() {
                               <StatusIcon className="h-3 w-3" />
                               {statusInfo.label}
                             </Badge>
-                            <Badge variant="outline">{roleLabels[session.userRole]}</Badge>
+                            <Badge variant="outline">{roleLabels[session.userRole] ?? session.userRole.replace(/_/g, " ")}</Badge>
                           </div>
                           <CardTitle className="text-lg">Sessão #{session.id}</CardTitle>
                           <CardDescription>

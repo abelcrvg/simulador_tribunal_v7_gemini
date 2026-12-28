@@ -21,7 +21,8 @@ Com `AI_PROVIDER=auto` (padrão recomendado), o roteador (`server/ai/router.ts`)
 5. **OpenRouter** — no máximo **2 lotes** de até 3 modelos por chamada, com rotação dos slots entre chamadas. 50 req/dia sem créditos; 1.000/dia com US$ 10 comprados. Qualquer 429 encerra o OpenRouter naquela chamada.
 6. **SambaNova/Cohere** — reservas de cota pequena (`SAMBANOVA_API_KEY`, `COHERE_API_KEY`), um modelo por chamada.
 7. **OpenCode** — agregador local, sem chave obrigatória (Nvidia, pool `opencode`, modelos conectados por key no serviço).
-8. Ollama (cloud), OpenAI, Manus (legado) — últimos recursos.
+8. **Ollama** — nuvem com `OLLAMA_API_KEY`, ou no próprio aparelho sem key (`OLLAMA_BASE_URL=http://127.0.0.1:11434`).
+9. OpenAI e Manus são pagos e ficam fora da cadeia, salvo com `ALLOW_PAID_AI=true`.
 
 Provedores **sem chave configurada são ignorados**. `AI_PROVIDER=<id>` (por exemplo `AI_PROVIDER=openrouter`) coloca o escolhido na frente dos demais; `auto` mantém a ordem acima.
 

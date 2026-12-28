@@ -165,7 +165,11 @@ describe("⚖️ Fluxo Tribunal — Integração Completa via tRPC", () => {
     expect(trialId).toBeGreaterThan(0);
     expect(trial.area).toBe("penal");
     expect(trial.admiteJuri).toBe(true);
-    expect((trial.facts as any).knownFacts).toHaveLength(2);
+    // Os fragmentos existem no servidor, mas não chegam ao navegador.
+    const db = await import("./db");
+    expect(((await db.getTrialById(trialId)) as any).facts.knownFacts).toHaveLength(2);
+    expect(trial.facts.knownFacts).toBeUndefined();
+    expect(trial.facts.objectiveTruth).toBeUndefined();
 
     const publicTrial: any = await caller.trial.getById({ id: trialId });
     expect(publicTrial.facts.knownFacts).toBeUndefined();

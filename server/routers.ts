@@ -1015,6 +1015,8 @@ FORMATO DE RESPOSTA (JSON):
   const content = response.choices[0].message.content;
   if (typeof content !== 'string') throw new Error('Invalid response format');
   const caseData = JSON.parse(content);
+  // Vale a área pedida, não a que a IA escreveu: é ela que define o rito do STF.
+  caseData.area = selectedArea;
   
   // Salvar o caso no banco de dados
   const trialId = await db.createTrial({
@@ -1588,7 +1590,12 @@ export const appRouter = router({
         difficulty: z.enum(["facil", "medio", "dificil"]).optional(),
       }))
       .mutation(async ({ ctx, input }) => {
-        return generateTrialWithAI(input.area, input.difficulty, ctx.user.id);
+        const { facts, ...trial } = await generateTrialWithAI(input.area, input.difficulty, ctx.user.id);
+        // A verdade oculta fica só no servidor, como em `getById`.
+        return {
+          ...trial,
+          facts: { publicNarrative: typeof facts === "string" ? facts : facts?.publicNarrative ?? "" },
+        };
       }),
 
     // Buscar caso por ID
@@ -1816,6 +1823,27 @@ Responda APENAS com o JSON, sem texto adicional:`;
             { role: "system", content: "Você é um professor de direito experiente e rigoroso." },
             { role: "user", content: feedbackPrompt }
           ],
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "feedback_desempenho",
+              strict: true,
+              schema: {
+                type: "object",
+                properties: {
+                  pontosPositivos: { type: "array", items: { type: "string" } },
+                  pontosNegativos: { type: "array", items: { type: "string" } },
+                  jurisprudenciasAplicaveis: { type: "array", items: { type: "string" } },
+                  leisQueFaltaram: { type: "array", items: { type: "string" } },
+                  comoMelhorar: { type: "array", items: { type: "string" } },
+                  notaFinal: { type: "number" },
+                  comentarioGeral: { type: "string" },
+                },
+                required: ["pontosPositivos", "pontosNegativos", "jurisprudenciasAplicaveis", "leisQueFaltaram", "comoMelhorar", "notaFinal", "comentarioGeral"],
+                additionalProperties: false,
+              },
+            },
+          },
         });
 
         const feedbackContent = feedbackResponse.choices[0].message.content;

@@ -503,7 +503,7 @@ export default function NewSession() {
                       {(generatedTrial.area === "stf_constitucional" ? stfRoles : roles).map((role) => (
                         <div key={role.value} className="flex items-start space-x-3 border rounded-lg p-4 hover:bg-muted/50 transition-colors">
                           <RadioGroupItem value={role.value} id={role.value} className="mt-1" />
-                          <Label htmlFor={role.value} className="flex-1 cursor-pointer">
+                          <Label htmlFor={role.value} className="flex-1 cursor-pointer flex-col items-start gap-1">
                             <div className="font-semibold">{role.label}</div>
                             <div className="text-sm text-muted-foreground">{role.description}</div>
                           </Label>
