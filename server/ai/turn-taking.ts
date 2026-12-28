@@ -4,8 +4,8 @@ const REQUEST_PATTERN =
   /\?|\b(?:peço|solicito|pergunto|questiono|indago|chamo|convoco|gostaria\s+(?:de\s+ouvir|que)|passo\s+a\s+palavra)(?=[\s,:])/i;
 
 /**
- * Só as frases que pedem algo. "Senhor Abel, a lei... Poderia o promotor
- * esclarecer?" é uma pergunta ao promotor, embora comece falando com Abel.
+ * Só as frases que pedem algo. "Senhor Bruno, a lei... Poderia o promotor
+ * esclarecer?" é uma pergunta ao promotor, embora comece falando com Bruno.
  */
 export function requestPart(text: string): string {
   return (text.match(/[^.!?\n]+[.!?]?/g) ?? [])
