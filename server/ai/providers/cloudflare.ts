@@ -62,7 +62,13 @@ export const cloudflareProvider: AIProvider = {
   },
 
   isConfigured: () =>
-    Boolean(ENV.cloudflareAccountId.trim() && ENV.cloudflareApiToken.trim()),
+    // O Account ID é hexadecimal. Com "_" é um token colado no campo errado:
+    // usá-lo colocaria a key na URL.
+    Boolean(
+      ENV.cloudflareAccountId.trim() &&
+      !ENV.cloudflareAccountId.includes("_") &&
+      ENV.cloudflareApiToken.trim(),
+    ),
 
   invoke: async (params: AIRequest): Promise<InvokeResult> => {
     const account = ENV.cloudflareAccountId.trim();

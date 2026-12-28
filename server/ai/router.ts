@@ -1,5 +1,13 @@
+import { ENV } from "../_core/env";
 import { AIProviderError } from "./errors";
-import { isProviderCoolingDown, markProviderCooldown, providerCooldownRemainingMs } from "./cooldown";
+import {
+  isProviderCoolingDown,
+  isProviderUnstable,
+  markProviderCooldown,
+  markProviderHealthy,
+  markProviderUnstable,
+  providerCooldownRemainingMs,
+} from "./cooldown";
 import { groqProvider } from "./providers/groq";
 import { openCodeProvider } from "./providers/opencode";
 import { manusProvider } from "./providers/manus";
@@ -124,68 +132,109 @@ function hasUsableContent(result: AIResponse): boolean {
   return false;
 }
 
+/** Tira keys e IDs das mensagens de erro: elas vão para o log e para a tela. */
+function redactSecrets(text: string): string {
+  const secrets = [
+    ENV.groqApiKey, ENV.geminiApiKey, ENV.nvidiaApiKey, ENV.cloudflareAccountId, ENV.cloudflareApiToken,
+    ENV.openRouterApiKey, ENV.sambanovaApiKey, ENV.cohereApiKey, ENV.ollamaApiKey, ENV.forgeApiKey,
+    process.env.OPENAI_API_KEY ?? "",
+  ];
+  return secrets
+    .map(secret => secret.trim())
+    .filter(secret => secret.length >= 8)
+    .reduce((clean, secret) => clean.split(secret).join("[oculto]"), text);
+}
+
+/** Uma IA que passa deste tempo ganha a companhia da próxima da fila. */
+const HEDGE_AFTER_MS = 12_000;
+
+async function attemptProvider(provider: AIProvider, params: AIRequest): Promise<AIResponse> {
+  try {
+    console.log(`[AI Router] Usando ${provider.name}`);
+    const startedAt = Date.now();
+    const result = await provider.invoke(params);
+    // HTTP 200 com conteúdo vazio (reasoning sem texto, safety, MAX_TOKENS)
+    // não é sucesso: tratar como falha e cair para o próximo provedor em
+    // vez de devolver silêncio para a audiência.
+    if (!hasUsableContent(result)) {
+      throw new AIProviderError({
+        provider: provider.id,
+        retryable: true,
+        message: `${provider.name} retornou resposta vazia`,
+      });
+    }
+    normalizeStructuredContent(params, provider, result);
+    if (Date.now() - startedAt > HEDGE_AFTER_MS) markProviderUnstable(provider.id);
+    else markProviderHealthy(provider.id);
+    console.log(`[AI Router] ${provider.name} respondeu com sucesso (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
+    return result;
+  } catch (error) {
+    const message = redactSecrets(error instanceof Error ? error.message : String(error));
+    const status = error instanceof AIProviderError ? error.status : undefined;
+
+    if (status === 429) {
+      markProviderCooldown(provider.id, (error as AIProviderError).retryAfterMs);
+    } else if (status === 401 || status === 403) {
+      // Chave inválida/sem permissão não se resolve repetindo a chamada a
+      // cada fala; pausa o provedor e usa os demais gratuitos.
+      markProviderCooldown(provider.id, 15 * 60 * 1000);
+    } else if (status === 402) {
+      // Passou a exigir pagamento: não é mais gratuita, não vale insistir.
+      markProviderCooldown(provider.id, 6 * 60 * 60 * 1000);
+    } else {
+      markProviderUnstable(provider.id);
+    }
+    console.error(`[AI Router] ${provider.name} falhou: ${message}`);
+    throw new Error(`${provider.name}: ${message}`);
+  }
+}
+
 export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse> {
-  const candidates = orderedProviders();
+  const ordered = orderedProviders();
+  const candidates = [
+    ...ordered.filter(provider => !isProviderUnstable(provider.id)),
+    ...ordered.filter(provider => isProviderUnstable(provider.id)),
+  ];
   const errors: string[] = [];
   const coolingDown: string[] = [];
+  const running = new Set<Promise<{ result?: AIResponse }>>();
+  let next = 0;
 
-  for (const provider of candidates) {
-    if (isProviderCoolingDown(provider.id)) {
-      const seconds = Math.ceil(providerCooldownRemainingMs(provider.id) / 1000);
-      console.log(`[AI Router] ${provider.name} em cooldown por mais ${seconds}s; pulando`);
-      coolingDown.push(`${provider.name} (${seconds}s)`);
-      continue;
+  const startNext = async (): Promise<boolean> => {
+    while (next < candidates.length) {
+      const provider = candidates[next++];
+      if (isProviderCoolingDown(provider.id)) {
+        const seconds = Math.ceil(providerCooldownRemainingMs(provider.id) / 1000);
+        console.log(`[AI Router] ${provider.name} em cooldown por mais ${seconds}s; pulando`);
+        coolingDown.push(`${provider.name} (${seconds}s)`);
+        continue;
+      }
+      if (!(await provider.isConfigured(params))) continue;
+
+      const attempt: Promise<{ result?: AIResponse }> = attemptProvider(provider, params).then(
+        result => ({ result }),
+        (error: Error) => {
+          errors.push(error.message);
+          return {};
+        },
+      ).finally(() => running.delete(attempt));
+      running.add(attempt);
+      return true;
     }
+    return false;
+  };
 
-    const configured = await provider.isConfigured(params);
-    if (!configured) continue;
-
-    try {
-      console.log(`[AI Router] Usando ${provider.name}`);
-      const result = await provider.invoke(params);
-      // HTTP 200 com conteúdo vazio (reasoning sem texto, safety, MAX_TOKENS)
-      // não é sucesso: tratar como falha e cair para o próximo provedor em
-      // vez de devolver silêncio para a audiência.
-      if (!hasUsableContent(result)) {
-        throw new AIProviderError({
-          provider: provider.id,
-          retryable: true,
-          message: `${provider.name} retornou resposta vazia`,
-        });
-      }
-      normalizeStructuredContent(params, provider, result);
-      console.log(`[AI Router] ${provider.name} respondeu com sucesso`);
-      return result;
-    } catch (error) {
-      const providerError = error instanceof AIProviderError ? error : new AIProviderError({
-        provider: provider.id,
-        message: error instanceof Error ? error.message : String(error),
-        retryable: true,
-        cause: error,
-      });
-
-      if (providerError.status === 429) {
-        markProviderCooldown(provider.id, providerError.retryAfterMs);
-      } else if (providerError.status === 401 || providerError.status === 403) {
-        // Chave inválida/sem permissão não se resolve repetindo a chamada a
-        // cada fala; pausa o provedor e usa os demais gratuitos.
-        markProviderCooldown(provider.id, 15 * 60 * 1000);
-      }
-
-      errors.push(`${provider.name}: ${providerError.message}`);
-      console.error(`[AI Router] ${provider.name} falhou: ${providerError.message}`);
-
-      // Só anuncia o próximo provedor se ele realmente estiver configurado e
-      // não estiver em cooldown; caso contrário o log mente sobre o fallback.
-      const nextProvider = candidates
-        .slice(candidates.indexOf(provider) + 1)
-        .find(candidate =>
-          candidate.id !== provider.id && !isProviderCoolingDown(candidate.id),
-        );
-      if (nextProvider && (await nextProvider.isConfigured(params))) {
-        console.log(`[AI Router] Fallback para ${nextProvider.name}`);
-      }
-    }
+  await startNext();
+  while (running.size) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const slow = new Promise<"slow">(resolve => {
+      if (next < candidates.length) timer = setTimeout(() => resolve("slow"), HEDGE_AFTER_MS);
+    });
+    const outcome = await Promise.race([...Array.from(running), slow]);
+    clearTimeout(timer);
+    if (outcome !== "slow" && outcome.result) return outcome.result;
+    // Falhou ou está demorando: chama a próxima; vale a primeira que responder.
+    await startNext();
   }
 
   if (errors.length) {
@@ -199,6 +248,6 @@ export async function invokeWithAIRouter(params: AIRequest): Promise<AIResponse>
   }
 
   throw new Error(
-    "Nenhum provedor de IA está configurado. Configure GROQ_API_KEY, GEMINI_API_KEY, NVIDIA_API_KEY, CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN ou OPENROUTER_API_KEY no .env local, ou inicie o OpenCode (`opencode serve`).",
+    "Nenhum provedor de IA está configurado. Rode `bash chaves.sh` e coloque ao menos uma key gratuita (Groq, Gemini ou OpenRouter), ou inicie o OpenCode (`opencode serve`).",
   );
 }

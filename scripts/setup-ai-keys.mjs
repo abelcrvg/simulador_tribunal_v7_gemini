@@ -14,10 +14,18 @@ const KEYS = [
   ["CLOUDFLARE_ACCOUNT_ID", "Cloudflare Account ID"],
   ["CLOUDFLARE_API_TOKEN", "Cloudflare API Token"],
   ["OPENROUTER_API_KEY", "OpenRouter"],
-  ["SAMBANOVA_API_KEY", "SambaNova"],
+  ["SAMBANOVA_API_KEY", "SambaNova (pode exigir cartão; pule)"],
   ["COHERE_API_KEY", "Cohere"],
   ["OLLAMA_API_KEY", "Ollama (nuvem)"],
 ];
+
+// Formatos conhecidos: pega key colada no campo errado, cortada ou repetida.
+const FORMATS = {
+  GROQ_API_KEY: [/^gsk_(?!.*gsk_)[A-Za-z0-9]{20,}$/, "começa com gsk_"],
+  NVIDIA_API_KEY: [/^nvapi-(?!.*nvapi-)\S{20,}$/, "começa com nvapi-"],
+  CLOUDFLARE_ACCOUNT_ID: [/^[a-f0-9]{32}$/i, "tem 32 letras/números e NÃO é o token"],
+  OPENROUTER_API_KEY: [/^sk-or-(?!.*sk-or-)\S{20,}$/, "começa com sk-or-"],
+};
 
 if (!existsSync(envPath)) {
   if (!existsSync(examplePath)) {
@@ -95,7 +103,15 @@ console.log("Cole cada chave e aperte Enter. Ela não aparece na tela, não vai 
 
 for (const [name, label] of KEYS) {
   const existing = currentValue(name);
-  const value = await askHidden(label, Boolean(existing));
+  const [format, hint] = FORMATS[name] ?? [];
+  if (existing && format && !format.test(existing)) {
+    console.log(`  Atenção: a key salva em ${label} parece errada. O certo ${hint}.`);
+  }
+  let value = await askHidden(label, Boolean(existing));
+  while (value && format && !format.test(value)) {
+    console.log(`  Isso não parece ser ${label}: o certo ${hint}. Nada foi gravado neste campo.`);
+    value = await askHidden(label, Boolean(existing));
+  }
   if (value) setValue(name, value);
 }
 

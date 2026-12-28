@@ -125,13 +125,13 @@ async function generateVisualDocumentsInBackground(trialId: number, trial: any) 
 
 // Função auxiliar para gerar provas com IA
 async function generateEvidencesForTrial(trialId: number, caseData: any) {
-  const prompt = `Baseado no seguinte caso jurídico, gere uma lista de 3-5 provas relevantes que seriam apresentadas no julgamento.
+  const prompt = `Baseado no seguinte caso jurídico, gere as 3 provas mais relevantes que seriam apresentadas no julgamento.
 
 CASO: ${caseData.title}
 ÁREA: ${caseData.area}
 DESCRIÇÃO: ${caseData.description}
 
-Gere provas realistas e detalhadas. Para casos de veículos/sinistros, inclua fotos do acidente, laudos periciais, boletim de ocorrência, etc.
+Gere provas realistas e detalhadas, com até 60 palavras em cada campo. Para casos de veículos/sinistros, inclua fotos do acidente, laudos periciais, boletim de ocorrência, etc.
 
 IMPORTANTE:
 - NUNCA use placeholders como "[nome fictício]", "[número]", "[data]", "[CPF]", etc.
@@ -160,6 +160,7 @@ FORMATO DE RESPOSTA (JSON):
         { role: "system", content: "Você é um especialista em Direito que gera provas realistas para casos jurídicos." },
         { role: "user", content: prompt }
       ],
+      maxTokens: 2500,
       response_format: {
         type: "json_schema",
         json_schema: {
@@ -319,33 +320,17 @@ IMPORTANTE:
 
 // Função auxiliar para gerar documentos com IA
 async function generateDocumentsForTrial(trialId: number, caseData: any) {  
-  const prompt = `Baseado no seguinte caso jurídico, gere uma lista de 4-8 documentos relevantes que seriam usados na investigação e no julgamento.
+  const prompt = `Baseado no seguinte caso jurídico, gere os 3 documentos mais relevantes para o julgamento.
 
 CASO: ${caseData.title}
 ÁREA: ${caseData.area}
 DESCRIÇÃO: ${caseData.description}
-FATOS: ${caseData.facts}
+FATOS: ${typeof caseData.facts === "string" ? caseData.facts : caseData.facts?.publicNarrative ?? ""}
 
-Gere documentos realistas e COMPLETOS. Cada documento deve ter:
-- Tipo (contrato, laudo_pericial, certidao, boletim_ocorrencia, atestado_medico, nota_fiscal, email, relatorio_tecnico, etc.)
-- Título descritivo
-- Descrição do que o documento contém
-- Conteúdo COMPLETO do documento (texto integral, não apenas resumo)
-- Data de emissão
-- Quem emitiu
-- Relevância (alta, media, baixa)
-
-IMPORTANTE:
-- O campo "content" deve conter o documento COMPLETO, como se fosse o PDF transcrito
-- Inclua todos os detalhes, números, datas, assinaturas, carimbos, etc.
-- Para laudos periciais: inclua metodologia, resultados, conclusões
-- Para contratos: inclua todas as cláusulas, valores, partes envolvidas
-- Para boletins de ocorrência: inclua relato completo, testemunhas, autoridade
-- Seja extremamente detalhado para tornar a investigação realista
-- NUNCA use placeholders como "[nome]", "[número]", "[assinatura]", "[data]", "[CPF]", "[RG]", etc.
-- SEMPRE gere valores realistas: nomes completos ("Dr. Roberto Alves Lima - CRM 12345/SP"), datas ("15 de março de 2024"), CPFs ("123.456.789-00"), RGs ("12.345.678-9"), endereços completos ("Rua das Flores, 123, Centro, São Paulo/SP, CEP 01234-567")
-- Números de processo devem seguir padrão CNJ: 0001234-56.2024.8.02.0001
-- Documentos devem ter números de registro, protocolos, carimbos com datas e órgãos emissores
+Gere documentos realistas e COMPLETOS, porém curtos: só texto, até 120 palavras em "content" cada um.
+- Vá direto ao que importa para o julgamento: fatos, datas, valores e conclusões
+- NUNCA use placeholders como "[nome]" ou "[data]": invente valores realistas
+- Inclua número de registro e quem emitiu
 
 FORMATO DE RESPOSTA (JSON):
 {
@@ -354,7 +339,7 @@ FORMATO DE RESPOSTA (JSON):
       "type": "tipo do documento",
       "title": "Título do documento",
       "description": "Breve descrição",
-      "content": "CONTEÚDO COMPLETO DO DOCUMENTO AQUI - SEJA MUITO DETALHADO",
+      "content": "Texto do documento, até 120 palavras",
       "issueDate": "YYYY-MM-DD",
       "issuer": "Quem emitiu",
       "relevance": "alta | media | baixa"
@@ -368,6 +353,7 @@ FORMATO DE RESPOSTA (JSON):
         { role: "system", content: "Você é um especialista em Direito que gera documentos jurídicos completos e realistas para investigação de casos." },
         { role: "user", content: prompt }
       ],
+      maxTokens: 3000,
       response_format: {
         type: "json_schema",
         json_schema: {
@@ -898,6 +884,9 @@ async function runWithConcurrencyLimit(
   await Promise.all(Array.from({ length: effectiveLimit }, () => worker()));
 }
 
+/** Provas e documentos ainda em geração, por caso. */
+const pendingCaseExtras = new Map<number, Promise<void>>();
+
 // Função exportada para gerar trial (usado pelo multiplayer)
 export async function generateTrialWithAI(
   area?: string,
@@ -1045,7 +1034,11 @@ FORMATO DE RESPOSTA (JSON):
     );
   }
 
-  await runWithConcurrencyLimit(secondaryTasks, ENV.trialSecondaryConcurrency);
+  // Em segundo plano: o jogador já pode ler o caso e escolher o papel enquanto
+  // provas, documentos e cronologia ficam prontos.
+  const extras = runWithConcurrencyLimit(secondaryTasks, ENV.trialSecondaryConcurrency)
+    .finally(() => pendingCaseExtras.delete(trialId));
+  pendingCaseExtras.set(trialId, extras);
 
   return {
     id: trialId,
@@ -1610,12 +1603,13 @@ export const appRouter = router({
           ? { ...trial, facts: { ...trial.facts } }
           : { ...trial, facts: { publicNarrative: trial.facts, objectiveTruth: trial.facts, knownFacts: [] } };
 
-        const publicTrialData = { ...trialData };
+        const publicTrialData: any = { ...trialData };
         if (typeof publicTrialData.facts === 'object') {
           delete (publicTrialData.facts as any).objectiveTruth;
           delete (publicTrialData.facts as any).knownFacts;
         }
 
+        publicTrialData.extrasPending = pendingCaseExtras.has(input.id);
         return publicTrialData as any;
       }),
 
@@ -1896,6 +1890,7 @@ Responda APENAS com o JSON, sem texto adicional:`;
           throw new Error("É necessário realizar a audiência e haver interações entre as partes antes de proferir a sentença final.");
         }
 
+        await pendingCaseExtras.get(trial.id); // a sentença considera todas as provas
         const evidences = await db.getTrialEvidences(trial.id);
         const documents = await db.getDocuments(trial.id);
         const juryVotes = await db.getJuryVotes(input.sessionId);
@@ -3657,6 +3652,7 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}). Lembre-se: APENA
 
         // Buscar histórico completo do julgamento
         const messages = await db.getSessionMessages(input.sessionId);
+        await pendingCaseExtras.get(trial.id);
         const evidences = await db.getTrialEvidences(trial.id);
         const documents = await db.getDocuments(trial.id);
 

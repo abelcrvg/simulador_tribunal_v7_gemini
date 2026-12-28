@@ -14,7 +14,7 @@ const AI_INFO: Record<string, { needs: string; url?: string; where?: string }> =
   nvidia: { needs: "NVIDIA_API_KEY", url: "https://build.nvidia.com", where: "build.nvidia.com" },
   cloudflare: { needs: "CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_API_TOKEN", url: "https://dash.cloudflare.com", where: "dash.cloudflare.com" },
   openrouter: { needs: "OPENROUTER_API_KEY", url: "https://openrouter.ai/keys", where: "openrouter.ai" },
-  sambanova: { needs: "SAMBANOVA_API_KEY", url: "https://cloud.sambanova.ai", where: "cloud.sambanova.ai" },
+  sambanova: { needs: "SAMBANOVA_API_KEY (pode exigir cartão; dispensável)", url: "https://cloud.sambanova.ai", where: "cloud.sambanova.ai" },
   cohere: { needs: "COHERE_API_KEY", url: "https://dashboard.cohere.com/api-keys", where: "dashboard.cohere.com" },
   opencode: { needs: "Sem key: basta o OpenCode aberto neste aparelho" },
   ollama: { needs: "Sem key no próprio aparelho; OLLAMA_API_KEY para a nuvem", url: "https://ollama.com/settings/keys", where: "ollama.com" },

@@ -191,7 +191,7 @@ function convertToolConfig(toolChoice: AIRequest["toolChoice"] | AIRequest["tool
   };
 }
 
-function sanitizeGeminiSchema(value: unknown): unknown {
+export function sanitizeGeminiSchema(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sanitizeGeminiSchema);
   if (!value || typeof value !== "object") return value;
 
@@ -202,6 +202,12 @@ function sanitizeGeminiSchema(value: unknown): unknown {
   // In particular, additionalProperties is not a supported field.
   for (const [key, child] of Object.entries(input)) {
     if (key === "additionalProperties" || key === "$schema" || key === "strict") continue;
+    // ["string", "null"] dá HTTP 400 no Gemini; o equivalente é nullable.
+    if (key === "type" && Array.isArray(child)) {
+      output.type = child.find(type => type !== "null");
+      if (child.includes("null")) output.nullable = true;
+      continue;
+    }
     output[key] = sanitizeGeminiSchema(child);
   }
 

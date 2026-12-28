@@ -306,109 +306,28 @@ function AcordaoView({ sessionId }: { sessionId: number }) {
   );
 }
 
-// Componente para galeria de documentos visuais
-function DocumentosVisuaisGallery({ trialId }: { trialId: number }) {
-  const { data: docs, isLoading } = trpc.enhancements.visualDocs.list.useQuery({ trialId });
-  const generateDoc = trpc.enhancements.visualDocs.generate.useMutation({
-    onSuccess: () => {
-      window.location.reload();
-    },
-  });
-
-  const categoryLabels: Record<string, string> = {
-    cena_crime: "Cena do Crime",
-    planta_baixa: "Planta Baixa",
-    laudo_pericial: "Laudo Pericial",
-    foto_prova: "Foto de Prova",
-  };
-
-  if (isLoading) {
+// Documentos do processo, só em texto
+function DocumentosDoCaso({ documents, pending }: { documents?: any[]; pending: boolean }) {
+  if (!documents?.length) {
     return (
-      <div className="flex items-center justify-center py-8">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
+      <p className="text-center text-muted-foreground py-8">
+        {pending ? "Os documentos estão sendo preparados. Você já pode jogar." : "Nenhum documento disponível."}
+      </p>
     );
   }
-
   return (
     <div className="space-y-4">
-      {/* Botões para gerar documentos */}
-      <div className="grid grid-cols-2 gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => generateDoc.mutate({ trialId, category: "cena_crime" })}
-          disabled={generateDoc.isPending}
-        >
-          {generateDoc.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "📸"} Cena do Crime
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => generateDoc.mutate({ trialId, category: "planta_baixa" })}
-          disabled={generateDoc.isPending}
-        >
-          {generateDoc.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "🗺️"} Planta Baixa
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => generateDoc.mutate({ trialId, category: "laudo_pericial" })}
-          disabled={generateDoc.isPending}
-        >
-          {generateDoc.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "📝"} Laudo
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => generateDoc.mutate({ trialId, category: "foto_prova" })}
-          disabled={generateDoc.isPending}
-        >
-          {generateDoc.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "📷"} Foto de Prova
-        </Button>
-      </div>
-
-      {/* Lista de documentos */}
-      {docs && docs.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {docs.map((doc: any) => (
-            <Card key={doc.id} className="overflow-hidden">
-              <div className="aspect-video relative bg-muted">
-                <img
-                  src={doc.fileUrl}
-                  alt={doc.title}
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <CardHeader>
-                <CardTitle className="text-sm">{doc.title}</CardTitle>
-                <CardDescription className="text-xs">
-                  {categoryLabels[doc.category] || doc.category}
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <p className="text-xs text-muted-foreground">{doc.description}</p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="w-full mt-2"
-                  asChild
-                >
-                  <a href={doc.fileUrl} target="_blank" rel="noopener noreferrer">
-                    Abrir em Nova Aba
-                  </a>
-                </Button>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      ) : (
-        <div className="text-center py-8 text-muted-foreground">
-          <FileStack className="h-12 w-12 mx-auto mb-2 opacity-50" />
-          <p>Nenhum documento visual gerado ainda.</p>
-          <p className="text-sm">Clique nos botões acima para gerar documentos com IA.</p>
-        </div>
-      )}
+      {documents.map(doc => (
+        <Card key={doc.id}>
+          <CardHeader>
+            <CardTitle className="text-base">{doc.title}</CardTitle>
+            <CardDescription>{[doc.issuer, doc.description].filter(Boolean).join(" · ")}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm whitespace-pre-wrap">{doc.content}</p>
+          </CardContent>
+        </Card>
+      ))}
     </div>
   );
 }
@@ -944,8 +863,19 @@ export default function Trial() {
 
   const { data: trial, isLoading: trialLoading } = trpc.trial.getById.useQuery(
     { id: session?.trialId || 0 },
-    { enabled: !!session?.trialId }
+    {
+      enabled: !!session?.trialId,
+      refetchInterval: (query) => ((query.state.data as any)?.extrasPending ? 5000 : false),
+    }
   );
+  const extrasPending = Boolean((trial as any)?.extrasPending);
+
+  // Provas e documentos chegam em segundo plano, depois que o caso já abriu.
+  useEffect(() => {
+    void utils.evidence.list.invalidate();
+    void utils.document.list.invalidate();
+    void utils.trial.getHearings.invalidate();
+  }, [extrasPending, utils]);
 
   const { data: messages, refetch: refetchMessages } = trpc.message.list.useQuery(
     { sessionId },
@@ -959,7 +889,7 @@ export default function Trial() {
 
   const { data: evidences } = trpc.evidence.list.useQuery(
     { trialId: session?.trialId || 0 },
-    { enabled: !!session?.trialId }
+    { enabled: !!session?.trialId, refetchInterval: extrasPending ? 5000 : false }
   );
 
   const { data: participants } = trpc.participant.list.useQuery(
@@ -1003,7 +933,7 @@ export default function Trial() {
 
   const { data: documents } = trpc.document.list.useQuery(
     { trialId: session?.trialId || 0 },
-    { enabled: !!session?.trialId }
+    { enabled: !!session?.trialId, refetchInterval: extrasPending ? 5000 : false }
   );
 
   const { data: juryVotes } = trpc.juryVote.list.useQuery(
@@ -1241,11 +1171,11 @@ export default function Trial() {
               </DialogTrigger>
               <DialogContent className="w-[95vw] max-w-4xl max-h-[85vh] sm:max-h-[80vh]">
                 <DialogHeader>
-                  <DialogTitle>Documentos Visuais do Caso</DialogTitle>
-                  <DialogDescription>Fotos, plantas baixas, laudos e outros documentos gerados por IA</DialogDescription>
+                  <DialogTitle>Documentos do Caso</DialogTitle>
+                  <DialogDescription>Laudos, boletins e outros textos do processo</DialogDescription>
                 </DialogHeader>
                 <ScrollArea className="max-h-[60vh] pr-4">
-                  <DocumentosVisuaisGallery trialId={trial.id} />
+                  <DocumentosDoCaso documents={documents} pending={extrasPending} />
                 </ScrollArea>
               </DialogContent>
             </Dialog>
@@ -1462,7 +1392,7 @@ export default function Trial() {
                     ))}
                   </div>
                 ) : (
-                  <p className="text-center text-muted-foreground py-8">Nenhuma prova disponível.</p>
+                  <p className="text-center text-muted-foreground py-8">{extrasPending ? "As provas estão sendo preparadas. Você já pode jogar." : "Nenhuma prova disponível."}</p>
                 )}
               </ScrollArea>
             </DialogContent>

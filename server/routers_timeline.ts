@@ -108,7 +108,7 @@ GERE:
    - Impacto causado à vítima/autor
    - Elementos que fundamentam o pedido
 
-3. **DEPOIMENTOS/RELATOS** (2-4 pessoas):
+3. **DEPOIMENTOS/RELATOS** (2-3 pessoas, até 80 palavras cada):
    Para cada pessoa (autor, réu, testemunhas):
    - Nome completo
    - Papel (autor, réu, testemunha)
@@ -133,7 +133,7 @@ FORMATO JSON:
       "details": "Detalhes adicionais"
     }
   ],
-  "crimeSceneReport": "Relatório do contexto e circunstâncias do caso. Mínimo 3 parágrafos.",
+  "crimeSceneReport": "Relatório do contexto e circunstâncias do caso, em até 120 palavras",
   "policeStatements": [
     {
       "personName": "Nome completo",

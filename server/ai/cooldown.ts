@@ -40,6 +40,26 @@ export function providerCooldownRemainingMs(provider: string): number {
   return remaining;
 }
 
+/**
+ * Provedores lentos ou instáveis (timeout, 5xx, configuração errada). Eles não
+ * são pulados, só vão para o fim da fila: continuam valendo como reserva.
+ */
+const unstable = new Map<string, number>();
+const UNSTABLE_MS = 3 * 60_000;
+
+export function markProviderUnstable(provider: string): void {
+  unstable.set(provider, Date.now() + UNSTABLE_MS);
+}
+
+export function markProviderHealthy(provider: string): void {
+  unstable.delete(provider);
+}
+
+export function isProviderUnstable(provider: string): boolean {
+  return (unstable.get(provider) ?? 0) > Date.now();
+}
+
 export function clearProviderCooldowns(): void {
+  unstable.clear();
   cooldowns.clear();
 }
