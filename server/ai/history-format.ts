@@ -7,11 +7,17 @@
  * fala real do usuário e a role processual.
  */
 
+/** Autor das mensagens de sistema que fazem parte do processo e a IA precisa ler. */
+export const CASE_RECORD = "Registro dos autos";
+
+export const isCaseRecord = (message: any) => message?.role === "sistema" && message?.senderName === CASE_RECORD;
+
 export function formatMessageForAI(message: any, index?: number): string {
   const role = String(message?.role ?? "participante").trim() || "participante";
   const content = String(message?.content ?? "").trim();
   const senderName = String(message?.senderName ?? "").trim();
   const isAI = message?.isAI === true;
+  if (isCaseRecord(message)) return `${typeof index === "number" ? `${index}. ` : ""}**${CASE_RECORD}**: ${content}`;
 
   const origin = isAI
     ? senderName
@@ -30,7 +36,7 @@ export function formatHistoryForAI(messages: any[], limit?: number): string {
     .filter(
       (message: any) =>
         message &&
-        message.role !== "sistema" &&
+        (message.role !== "sistema" || isCaseRecord(message)) &&
         String(message.content ?? "").trim().length > 0,
     )
     .slice(typeof limit === "number" ? -limit : undefined);

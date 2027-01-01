@@ -56,6 +56,10 @@ import {
 import { createBroadcastMessage } from "./broadcast";
 import { appealRouter, continueAppeal, replyToUser } from "./routers_appeal";
 import { courtOf } from "./ai/appellate";
+import { fullHistory, withMemory } from "./ai/memory";
+import { judgeSurprise, openSurprise, settleSurprise, surpriseDue } from "./ai/surprise";
+import { agreementRouter } from "./routers_agreement";
+import { careerRouter } from "./routers_career";
 import {
   buildUnifiedHearingPrompt,
   parseUnifiedHearingResponse,
@@ -1773,7 +1777,7 @@ export const appRouter = router({
 
         // Construir contexto completo para análise
         const userParticipation = userMessages.map(m => m.content).join("\n\n");
-        const fullConversation = formatHistoryForAI(allMessages);
+        const fullConversation = fullHistory(session, allMessages);
 
         const feedbackPrompt = `Você é um PROFESSOR DE DIREITO EXPERIENTE analisando a performance de um aluno que atuou como **${session.userRole.toUpperCase()}** em um julgamento simulado.
 
@@ -1910,7 +1914,7 @@ Responda APENAS com o JSON, sem texto adicional:`;
         const juryVotes = await db.getJuryVotes(input.sessionId);
 
         // Construir contexto completo
-        const fullConversation = formatHistoryForAI(allMessages);
+        const fullConversation = fullHistory(session, allMessages);
         const evidencesList = evidences.map(e => {
           const confrontos = Array.isArray(e.confrontacoes)
             ? e.confrontacoes.map((c: any) => ` [${c.autor || "parte"}: ${c.texto}]`).join("")
@@ -2374,7 +2378,7 @@ Decida AGORA:`;
         const speakerName = speakingParticipant.name || "Participante";
 
         // Construir contexto para a IA com origem explícita de cada fala.
-        const conversationContext = formatHistoryForAI(messageHistory);
+        const conversationContext = formatHistoryForAI(withMemory(session, messageHistory));
 
         // Analisar comportamento do usuário (APENAS desrespeito grave)
         const hasInappropriateLanguage = /\b(idiota|burro|imbecil|cala a boca|vai se foder|filho da puta|fdp|vsf)\b/.test(userMessage);
@@ -2650,7 +2654,7 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAM
               console.log(`[DEBUG] Participante encontrado: ${targetParticipant.name} (${targetParticipant.role})`);
               // Atualizar histórico com a mensagem da IA que acabou de ser salva
               const updatedHistory = await db.getSessionMessages(input.sessionId);
-              const updatedContext = formatHistoryForAI(updatedHistory);
+              const updatedContext = formatHistoryForAI(withMemory(session, updatedHistory));
               
               console.log(`[DEBUG] Gerando resposta follow-up para ${targetParticipant.name} (${targetParticipant.role})`);
 
@@ -3114,6 +3118,19 @@ Responda AGORA:`;
                                lastMessage.content.toLowerCase().includes('veredicto') ||
                                lastMessage.content.toLowerCase().includes('decisão final')));
 
+        // Fato novo no meio da instrução, e a decisão do juiz sobre ele.
+        if (!isSTF && session.surpresa?.status === "pendente") {
+          if (session.userRole !== "juiz") return judgeSurprise(session, trial, participants, messageHistory);
+          if (!userPassed) {
+            offeredToUser.set(input.sessionId, lastMessage.id);
+            return waitForUser("Decida sobre o fato novo nos botões acima do campo de mensagem. Se tocar em Continuar de novo, ele fica recusado.");
+          }
+          await settleSurprise(session, false);
+        } else if (!isSTF && !shouldConclude && surpriseDue(session, realMessages.length)) {
+          const surprise = await openSurprise(session, trial, participants, messageHistory);
+          if (surprise) return surprise;
+        }
+
         // A sentença é do juiz: sem isto, outro personagem podia falar no lugar.
         if (shouldConclude && !isSTF) {
           forcedSpeaker = aiParticipants.find(p => p.role === "juiz") ?? null;
@@ -3122,7 +3139,7 @@ Responda AGORA:`;
         const directorPrompt = buildHearingDirectorPrompt({
           trial,
           participants,
-          messages: messageHistory,
+          messages: withMemory(session, messageHistory),
           evidences,
           userRole: session.userRole,
           userName: userParticipant?.name || "Usuário",
@@ -3386,7 +3403,7 @@ Responda AGORA:`;
         const userParticipantName = userParticipant?.name || "Usuário";
 
         // Gerar resposta da IA (reutilizar lógica do message.send)
-        const conversationContext = formatHistoryForAI(messageHistory);
+        const conversationContext = formatHistoryForAI(withMemory(session, messageHistory));
 
         let aiPrompt = '';
         
@@ -3793,6 +3810,8 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}). Lembre-se: APENA
 
   // Router de recursos (apelações, agravos, embargos)
   appeal: appealRouter,
+  agreement: agreementRouter,
+  career: careerRouter,
 
   // Router de Multiplayer
   multiplayer: router({

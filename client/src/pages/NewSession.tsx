@@ -101,10 +101,14 @@ export default function NewSession() {
   const urlParams = new URLSearchParams(window.location.search);
   const trialIdFromUrl = urlParams.get("trialId");
 
+  // A tela de carreira sugere a dificuldade do nível atual.
+  const suggested = urlParams.get("dificuldade");
+  const difficultyFromUrl = ["facil", "medio", "dificil"].includes(suggested ?? "") ? (suggested as Difficulty) : null;
+
   const initialDraft: NewSessionDraft = {
     step: "area",
     selectedArea: "aleatorio",
-    selectedDifficulty: "medio",
+    selectedDifficulty: difficultyFromUrl ?? "medio",
     selectedRole: "juiz",
     userName: "",
     generatedTrial: null,
@@ -127,7 +131,10 @@ export default function NewSession() {
         }
         if (step === "role" && !generatedTrial) step = "area";
 
-        return { ...current, trialIdFromUrl, generatedTrial, step };
+        return {
+          ...current, trialIdFromUrl, generatedTrial, step,
+          selectedDifficulty: difficultyFromUrl ?? current.selectedDifficulty,
+        };
       },
     },
   );

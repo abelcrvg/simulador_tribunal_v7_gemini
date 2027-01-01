@@ -227,6 +227,8 @@ export async function updateSessionJuryVoted(id: number, juriVotou: boolean) { c
 export async function updateSessionDecision(id:number, decisionDetails:string, status?: "em_andamento"|"concluido"|"abandonado"|"sentenciado"|"em_recurso") { const s=await dbStore(); const r=byId(s.sessions,id); if(r){r.decisionDetails=decisionDetails;if(status)r.status=status;r.updatedAt=now();await persist();} }
 export async function getSTFVotes(sessionId: number): Promise<any[]> { const s = await dbStore(); const r = byId(s.sessions, sessionId); return Array.isArray(r?.stfVotes) ? r.stfVotes : []; }
 export async function appendSTFVote(sessionId: number, vote: any) { const s = await dbStore(); const r = byId(s.sessions, sessionId); if (!r) return; const votes = Array.isArray(r.stfVotes) ? r.stfVotes.filter((v: any) => v.ministerName !== vote.ministerName) : []; votes.push(vote); r.stfVotes = votes; r.updatedAt = now(); await persist(); }
+/** Campos extras da sessão: memória, acordo e fato novo. */
+export async function updateSession(id:number,data:RecordData){const s=await dbStore();const r=byId(s.sessions,id);if(r){Object.assign(r,data,{updatedAt:now()});await persist();}}
 export async function getChildSessions(parentSessionId:number) { const s=await dbStore(); return filter(s.sessions,"parentSessionId",parentSessionId); }
 export async function getTrialSessions(trialId:number) { const s=await dbStore(); return filter(s.sessions,"trialId",trialId); }
 

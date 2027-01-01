@@ -13,6 +13,7 @@ import MultiplayerLobby from "./pages/MultiplayerLobby";
 import Campaigns from "./pages/Campaigns";
 import CreateCustomTrial from "./pages/CreateCustomTrial";
 import CampaignPlay from "./pages/CampaignPlay";
+import Career from "./pages/Career";
 import Settings from "./pages/Settings";
 
 function Router() {
@@ -27,6 +28,7 @@ function Router() {
       <Route path="/campanhas" component={Campaigns} />
       <Route path="/campanha/:campaignId/caso/:caseNumber" component={CampaignPlay} />
       <Route path="/criar-caso" component={CreateCustomTrial} />
+      <Route path="/carreira" component={Career} />
       <Route path="/configuracoes" component={Settings} />
       <Route path="/404" component={NotFound} />
       <Route component={NotFound} />

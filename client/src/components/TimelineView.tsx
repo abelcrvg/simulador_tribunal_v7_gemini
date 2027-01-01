@@ -6,9 +6,11 @@ import { Separator } from "@/components/ui/separator";
 
 interface TimelineViewProps {
   trialId: number;
+  /** Depois da decisão, mostra também as contradições e a força das provas. */
+  revealed?: boolean;
 }
 
-export function TimelineView({ trialId }: TimelineViewProps) {
+export function TimelineView({ trialId, revealed = false }: TimelineViewProps) {
   const { data, isLoading, error } = trpc.trial.getTimeline.useQuery({ trialId });
 
   if (isLoading) {
@@ -35,7 +37,7 @@ export function TimelineView({ trialId }: TimelineViewProps) {
     return (
       <div className="text-center py-8 text-muted-foreground">
         <p>Cronologia não disponível para este caso.</p>
-        <p className="text-sm mt-2">(Apenas casos criminais possuem cronologia detalhada)</p>
+        <p className="text-sm mt-2">Ela é criada em segundo plano logo depois do caso. Tente de novo em instantes.</p>
       </div>
     );
   }
@@ -43,6 +45,7 @@ export function TimelineView({ trialId }: TimelineViewProps) {
   return (
     <ScrollArea className="h-[60vh] pr-4">
       <div className="space-y-6">
+        {!revealed && <p className="text-sm text-muted-foreground">Compare as datas e os depoimentos com o que é dito na audiência. As contradições são reveladas depois da decisão.</p>}
         {/* Cronologia dos Eventos */}
         {timeline && timeline.events && timeline.events.length > 0 && (
           <div>
@@ -72,7 +75,7 @@ export function TimelineView({ trialId }: TimelineViewProps) {
             <Separator className="my-6" />
             <div>
               <h3 className="text-lg font-semibold mb-4 text-red-600 dark:text-red-400">
-                🔍 Relatório da Cena do Crime (Perícia)
+                🔍 Relatório dos Fatos
               </h3>
               <Card className="bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800">
                 <CardContent className="pt-6">
@@ -86,7 +89,7 @@ export function TimelineView({ trialId }: TimelineViewProps) {
         )}
 
         {/* Qualidade das Provas */}
-        {timeline && timeline.evidenceQuality && (
+        {revealed && timeline && timeline.evidenceQuality && (
           <>
             <Separator className="my-6" />
             <div>
@@ -115,7 +118,7 @@ export function TimelineView({ trialId }: TimelineViewProps) {
             <Separator className="my-6" />
             <div>
               <h3 className="text-lg font-semibold mb-4 text-blue-600 dark:text-blue-400">
-                👮 Depoimentos Prestados à Polícia
+                👮 Depoimentos Antes do Julgamento
               </h3>
               <div className="space-y-4">
                 {policeReports.map((report: any) => (
@@ -136,7 +139,7 @@ export function TimelineView({ trialId }: TimelineViewProps) {
                           {report.statement}
                         </p>
                       </div>
-                      {report.contradictions && (
+                      {revealed && report.contradictions && (
                         <div className="bg-yellow-50 dark:bg-yellow-950/30 p-3 rounded border-l-4 border-yellow-500">
                           <p className="text-sm font-semibold text-yellow-800 dark:text-yellow-200 mb-1">
                             ⚠️ Possíveis Contradições:

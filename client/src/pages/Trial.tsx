@@ -19,6 +19,8 @@ import {
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import HearingHistoryView from "@/components/HearingHistoryView";
+import { AcordoForm, PendingDecisions, useTrialDownload } from "@/components/HearingExtras";
+import { TimelineView } from "@/components/TimelineView";
 import FinalDecisionView from "@/components/FinalDecisionView";
 import { ThemeSelector } from "@/components/ThemeSelector";
 import { toast } from "sonner";
@@ -310,16 +312,38 @@ function ResumoRecurso({ session }: { session: any }) {
 function RecursoButton({ session, onAppeal }: { session: any; onAppeal: () => void }) {
   const { data: children, isLoading } = trpc.session.getChildSessions.useQuery({ parentSessionId: Number(session.id) });
   const court = higherCourt(session.instancia);
-  if (isLoading || !court) return null;
+  const retrial = trpc.appeal.retrial.useMutation({
+    onSuccess: data => window.location.assign(`/julgamento/${data.sessionId}`),
+    onError: error => toast.error(error.message),
+  });
+  let annulled = false;
+  try {
+    annulled = JSON.parse(session.decisionDetails || "{}").veredicto === "decisão anulada";
+  } catch {
+    // Sentença em texto corrido: não é um recurso.
+  }
+  if (isLoading || session.acordo?.status === "homologado" || (!court && !annulled)) return null;
   const child: any = children?.[0];
+  const retrialChild = child?.instancia === "primeira";
   return (
-    <Button
+    <>
+    {annulled && (!child || retrialChild) && (
+      <Button
+        className="w-full h-9 gap-2 text-sm"
+        disabled={retrial.isPending}
+        onClick={() => retrial.mutate({ sessionId: Number(session.id) })}
+      >
+        <Gavel className="h-4 w-4" /> {child ? "Ir para o novo julgamento" : "Novo julgamento na 1ª instância"}
+      </Button>
+    )}
+    {court && !retrialChild && <Button
       variant="outline"
       className="w-full h-9 gap-2 text-sm"
       onClick={() => child ? window.location.assign(`/julgamento/${child.id}`) : onAppeal()}
     >
       <Hammer className="h-4 w-4" /> {child ? child.instancia === "supremo" ? "Ir para o STF" : `Ir para a ${instanceLabel(child.instancia)}` : `Recorrer ao ${court}`}
-    </Button>
+    </Button>}
+    </>
   );
 }
 
@@ -691,6 +715,8 @@ export default function Trial() {
   const [showVoteTally, setShowVoteTally] = useState(false);
   const [showFinalDecision, setShowFinalDecision] = useState(false);
   const [showAppeal, setShowAppeal] = useState(false);
+  const [showDeal, setShowDeal] = useState(false);
+  const trialDownload = useTrialDownload();
   const [confrontEvidence, setConfrontEvidence] = useState<any>(null);
   const [confrontText, setConfrontText] = useState("");
   const utils = trpc.useUtils();
@@ -931,7 +957,7 @@ export default function Trial() {
 
   const continuarJulgamento = trpc.message.continuar.useMutation({
     onSuccess: (data: any) => {
-      if (data?.notice) toast.info(data.notice, { duration: 8000, position: "top-center" });
+      if (data?.notice) toast.info(data.notice, { duration: 8000, position: "top-center", style: { pointerEvents: "none" } });
       // A fala pode ter encerrado o caso: atualiza status e veredicto.
       void utils.session.getById.invalidate({ id: sessionId });
       void utils.message.list.invalidate({ sessionId });
@@ -1106,6 +1132,39 @@ export default function Trial() {
                 <HearingHistoryView trialId={trial?.id || 0} />
               </DialogContent>
             </Dialog>
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button variant="ghost" size="sm" className="justify-start gap-2 w-full">
+                  <Clock className="h-4 w-4" /> Linha do Tempo
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="w-[95vw] max-w-4xl max-h-[85vh] sm:max-h-[80vh]">
+                <DialogHeader>
+                  <DialogTitle>Linha do tempo do caso</DialogTitle>
+                  <DialogDescription>Acontecimentos e depoimentos anteriores</DialogDescription>
+                </DialogHeader>
+                <TimelineView trialId={trial?.id || 0} revealed={Boolean(session.verdict || session.decisionDetails)} />
+              </DialogContent>
+            </Dialog>
+            {!isSTF && session.instancia === "primeira" && !session.verdict && !session.decisionDetails && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="justify-start gap-2 w-full"
+                onClick={() => { setShowDeal(true); setIsMenuOpen(false); }}
+              >
+                <Scale className="h-4 w-4" /> Acordo
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="justify-start gap-2 w-full"
+              disabled={trialDownload.isPending}
+              onClick={() => { trialDownload.mutate({ sessionId }); setIsMenuOpen(false); }}
+            >
+              <FileText className="h-4 w-4" /> Salvar em Texto
+            </Button>
             <Button
               variant="ghost"
               size="sm"
@@ -1219,6 +1278,16 @@ export default function Trial() {
           </div>
         </div>
       )}
+
+      <Dialog open={showDeal} onOpenChange={setShowDeal}>
+        <DialogContent className="w-[95vw] max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Acordo</DialogTitle>
+            <DialogDescription>Termina o caso sem sentença, se todos concordarem.</DialogDescription>
+          </DialogHeader>
+          <AcordoForm sessionId={sessionId} isJudge={session.userRole === "juiz"} onDone={() => setShowDeal(false)} />
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showAppeal} onOpenChange={setShowAppeal}>
         <DialogContent className="w-[95vw] max-w-lg max-h-[85vh] overflow-y-auto">
@@ -1694,8 +1763,8 @@ export default function Trial() {
 
           {/* Composer Area - FIXO NA BASE */}
           <div className="shrink-0 p-3 bg-card border-t space-y-3">
-            {/* Recurso já julgado: não há mais o que dizer nesta sessão */}
-            {!(session.appealId && session.decisionDetails) && (<>
+            {/* Recurso julgado ou acordo aprovado: não há mais o que dizer nesta sessão */}
+            {!(session.decisionDetails && (session.appealId || session.acordo?.status === "homologado")) && (<>
             {/* Turn Indicator Compacto */}
             <div className="bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded-lg p-2 text-center">
               <p className="text-xs font-semibold text-amber-900 dark:text-amber-100">
@@ -1708,6 +1777,8 @@ export default function Trial() {
                 )}
               </p>
             </div>
+
+            <PendingDecisions session={session} />
 
             {/* Ações Rápidas de Plenário / Ministro */}
             {(session.userRole === "ministro" || trial?.area === "stf_constitucional") ? (

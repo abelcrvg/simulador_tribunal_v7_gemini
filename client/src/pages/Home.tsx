@@ -25,7 +25,12 @@ export default function Home() {
                 <>
                   <Link href="/campanhas">
                     <Button variant="outline" className="min-h-[44px] px-4 gap-2">
-                      <Trophy className="h-4 w-4" /> Campanhas
+                      <BookOpen className="h-4 w-4" /> Campanhas
+                    </Button>
+                  </Link>
+                  <Link href="/carreira">
+                    <Button variant="outline" className="min-h-[44px] px-4 gap-2">
+                      <Trophy className="h-4 w-4" /> Carreira
                     </Button>
                   </Link>
                   <Link href="/criar-caso">

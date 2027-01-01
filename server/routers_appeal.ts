@@ -9,7 +9,8 @@ import {
   parseAdmissionVote, parseAppealVote, sideLabel, sideOfRole, STF_REFUSAL_VOTES, tallyAppeal, type AdmissionVote, type AppealSide, type AppealVote,
 } from "./ai/appellate";
 import { LEGAL_CITATION_RULE, publicFacts } from "./ai/case-facts";
-import { formatHistoryForAI, HISTORY_RULES } from "./ai/history-format";
+import { CASE_RECORD, formatHistoryForAI, HISTORY_RULES } from "./ai/history-format";
+import { withMemory } from "./ai/memory";
 import { isRepeatedSpeech, leastRecentSpeaker, NO_REPEAT_NOTE } from "./ai/loop-guard";
 import { ANTI_META_INSTRUCTION, PORTUGUESE_ONLY_INSTRUCTION, sanitizeAIResponse } from "./ai/speech-sanitizer";
 
@@ -85,7 +86,7 @@ Razões: ${h.appeal.razoes || "serão apresentadas oralmente na sessão."}
 ${h.people.map((p: any) => `- ${p.name}: ${p.description || p.role}${p.isUser ? " (USUÁRIO)" : ""}`).join("\n")}
 
 === O QUE JÁ FOI DITO NESTA SESSÃO ===
-${formatHistoryForAI(h.messages, 20)}`;
+${formatHistoryForAI(withMemory(h.session, h.messages), 20)}`;
 }
 
 async function speak(h: Hearing, person: any, task: string) {
@@ -397,7 +398,40 @@ async function openHigherCourt(session: any, trial: any, instancia: keyof typeof
   return sessionId;
 }
 
+/** Decisão anulada: o mesmo caso recomeça na 1ª instância, com outro juiz. */
+async function openRetrial(annulled: any, appeal: any) {
+  let origin = annulled;
+  while (origin.instancia !== "primeira") origin = await db.getSessionById(origin.parentSessionId);
+  const trial = await db.getTrialById(annulled.trialId);
+  const people = await db.getSessionParticipants(origin.id);
+  const sessionId = await db.createSession({
+    userId: annulled.userId, trialId: annulled.trialId, userRole: origin.userRole, status: "em_andamento",
+    instancia: "primeira", parentSessionId: annulled.id,
+  });
+  const taken = people.map((p: any) => String(p.name));
+  const [name, personality] = JUDGE_POOL.filter(([n]) => !taken.includes(n)).sort(() => Math.random() - 0.5)[0];
+  await db.createMultipleParticipants(people.map((p: any) => ({
+    sessionId, role: p.role, name: p.name, description: p.description, personality: p.personality, isUser: p.isUser,
+    ...(p.role === "juiz" && !p.isUser ? { name, personality, description: "Juiz designado para o novo julgamento" } : {}),
+  })));
+  await createBroadcastMessage({
+    sessionId, role: "sistema", senderName: CASE_RECORD, isAI: true,
+    content: `🔁 **NOVO JULGAMENTO: ${trial?.title}**\n\nA primeira decisão foi anulada pelo ${courtOf(annulled.instancia)?.nome} e não vale mais. Motivo: ${appeal.ementa}\n\n${origin.userRole === "juiz" ? "Você é o novo juiz do caso" : `O caso tem outro juiz: ${name}`}. A audiência recomeça do zero, sem repetir o erro que causou a anulação.`,
+  });
+  return sessionId;
+}
+
 export const appealRouter = router({
+  retrial: protectedProcedure
+    .input(z.object({ sessionId: z.number() }))
+    .mutation(async ({ input, ctx }) => {
+      const session = await requireOwnedSession(input.sessionId, ctx.user.id);
+      const appeal = session.appealId ? await db.getAppealById(Number(session.appealId)) : null;
+      if (!hasDecision(session) || appeal?.decisao !== "anular") throw new Error("O novo julgamento só existe quando a decisão é anulada.");
+      const [child] = await db.getChildSessions(session.id);
+      return { sessionId: child ? Number(child.id) : await openRetrial(session, appeal) };
+    }),
+
   /** Recorre da decisão e abre a instância de cima. Repetir devolve a mesma sessão. */
   create: protectedProcedure
     .input(z.object({
@@ -414,6 +448,7 @@ export const appealRouter = router({
       }
       const instancia = nextInstance(session.instancia);
       if (!instancia) throw new Error("Esta já é a última instância do simulador para este caso.");
+      if (session.acordo?.status === "homologado") throw new Error("O caso terminou em acordo, que não admite recurso.");
       if (!hasDecision(session)) throw new Error("Só é possível recorrer depois da sentença.");
 
       const children = await db.getChildSessions(session.id);
