@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 const roleLabels: Record<string, string> = {
   ministro: "Ministro do STF",
   desembargador: "Desembargador",
+  ministro_stj: "Ministro do STJ",
   juiz: "Juiz",
   advogado_defesa: "Advogado de Defesa",
   promotor: "Promotor",
@@ -142,12 +143,14 @@ export default function MySessions() {
                     <CardHeader>
                       <div className="flex items-start justify-between">
                         <div className="flex-1">
-                          <div className="flex items-center gap-2 mb-2">
+                          <div className="flex flex-wrap items-center gap-2 mb-2">
                             <Badge variant={statusInfo.variant} className="gap-1">
                               <StatusIcon className="h-3 w-3" />
                               {statusInfo.label}
                             </Badge>
                             <Badge variant="outline">{roleLabels[session.userRole] ?? session.userRole.replace(/_/g, " ")}</Badge>
+                            {session.instancia === "segunda" && <Badge variant="outline">2ª instância</Badge>}
+                            {session.instancia === "superior" && <Badge variant="outline">STJ</Badge>}
                           </div>
                           <CardTitle className="text-lg">Sessão #{session.id}</CardTitle>
                           <CardDescription>
@@ -160,16 +163,11 @@ export default function MySessions() {
                             })}
                           </CardDescription>
                         </div>
-                        {session.status === "em_andamento" && (
-                          <Link href={`/julgamento/${session.id}`}>
-                            <Button>Continuar</Button>
-                          </Link>
-                        )}
-                        {session.status === "concluido" && (
-                          <Link href={`/julgamento/${session.id}`}>
-                            <Button variant="outline">Ver Detalhes</Button>
-                          </Link>
-                        )}
+                        <Link href={`/julgamento/${session.id}`}>
+                          <Button variant={session.status === "em_andamento" ? "default" : "outline"}>
+                            {session.status === "em_andamento" ? "Continuar" : "Abrir"}
+                          </Button>
+                        </Link>
                       </div>
                     </CardHeader>
                     {session.verdict && (

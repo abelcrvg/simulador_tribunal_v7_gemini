@@ -17,6 +17,8 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
   
   const { data: session, refetch } = trpc.session.getById.useQuery({ id: sessionId });
   const generateDecisionMutation = trpc.session.generateFinalDecision.useMutation();
+  const judgeAppealMutation = trpc.appeal.judge.useMutation();
+  const appealId = session?.appealId ? Number(session.appealId) : null;
   const proclamarMutation = trpc.message.proclamar.useMutation();
 
   const handleGenerateDecision = async () => {
@@ -35,6 +37,19 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
         }
       } catch (error: any) {
         toast.error(error.message || "Erro ao proclamar o resultado");
+      } finally {
+        setIsGenerating(false);
+      }
+      return;
+    }
+
+    if (appealId) {
+      setIsGenerating(true);
+      try {
+        await judgeAppealMutation.mutateAsync({ appealId });
+        await refetch();
+      } catch (error: any) {
+        toast.error(error.message || "Erro ao colher os votos");
       } finally {
         setIsGenerating(false);
       }
@@ -82,7 +97,7 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
 
   // Se não há decisão ainda
   if (!decision) {
-    if (!isSTF && userRole !== 'juiz') {
+    if (!isSTF && !appealId && userRole !== 'juiz') {
       return (
         <Card className="border-amber-200 bg-amber-50">
           <CardHeader>
@@ -103,11 +118,13 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <Gavel className="h-5 w-5" />
-            {isSTF ? 'Proclamar Resultado do Plenário' : 'Gerar Decisão Final'}
+            {isSTF ? 'Proclamar Resultado do Plenário' : appealId ? 'Julgar o recurso' : 'Gerar Decisão Final'}
           </CardTitle>
           <CardDescription>
             {isSTF
               ? 'O Presidente apura os 11 votos, fixa a tese e proclama o acórdão por maioria (6 votos).'
+              : appealId
+              ? 'Os julgadores votam com base no que foi dito na sessão. A maioria decide.'
               : 'Como juiz, você pode gerar a sentença fundamentada completa baseada em todo o histórico do julgamento.'}
           </CardDescription>
         </CardHeader>
@@ -120,12 +137,12 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
             {isGenerating ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                {isSTF ? 'Proclamando Acórdão...' : 'Gerando Sentença...'}
+                {isSTF ? 'Proclamando Acórdão...' : appealId ? 'Colhendo os votos...' : 'Gerando Sentença...'}
               </>
             ) : (
               <>
                 <Gavel className="mr-2 h-4 w-4" />
-                {isSTF ? 'Proclamar Acórdão' : 'Proferir Sentença Final'}
+                {isSTF ? 'Proclamar Acórdão' : appealId ? 'Pedir os votos agora' : 'Proferir Sentença Final'}
               </>
             )}
           </Button>
@@ -159,7 +176,7 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-2xl">
               <Gavel className="h-6 w-6" />
-              Veredicto: {veredictoLabels[decision.veredicto] || decision.veredicto.toUpperCase()}
+              {appealId ? 'Resultado' : 'Veredicto'}: {veredictoLabels[decision.veredicto] || decision.veredicto.toUpperCase()}
             </CardTitle>
           </CardHeader>
         </Card>
@@ -221,7 +238,7 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <FileText className="h-5 w-5" />
-              {isSTF ? 'Acórdão Fundamentado' : 'Sentença Fundamentada'}
+              {isSTF || appealId ? 'Acórdão Fundamentado' : 'Sentença Fundamentada'}
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -366,7 +383,7 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
         )}
 
         {/* Status de Cumprimento */}
-        <Card>
+        {decision.statusCumprimento && <Card>
           <CardHeader>
             <CardTitle>Status de Cumprimento</CardTitle>
           </CardHeader>
@@ -380,7 +397,7 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
               <span className="font-medium capitalize">{decision.statusCumprimento.replace('_', ' ')}</span>
             </div>
           </CardContent>
-        </Card>
+        </Card>}
 
         {/* Recursos Cabíveis */}
         {decision.recursosCabiveis && decision.recursosCabiveis.length > 0 && (

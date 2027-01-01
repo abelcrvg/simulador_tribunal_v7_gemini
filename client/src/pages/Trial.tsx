@@ -54,95 +54,74 @@ function SolicitarVotacaoButton({ sessionId }: { sessionId: number }) {
   );
 }
 
-// Componente para interpor recurso
-function InterporRecursoForm({ sessionId }: { sessionId: number }) {
-  const [tipo, setTipo] = useState<"apelacao" | "agravo" | "embargos">("apelacao");
-  const [razoes, setRazoes] = useState("");
-  const [recorrente, setRecorrente] = useState("");
+const APPEAL_LABELS: Record<string, string> = {
+  apelacao: "Apelação", recurso_especial: "Recurso especial", agravo: "Agravo", embargos: "Embargos",
+};
+const JUDGE_ROLES = ["juiz", "desembargador", "ministro_stj", "testemunha", "perito", "jurado"];
 
-  const interporRecurso = trpc.appeal.create.useMutation({
-    onSuccess: () => {
-      alert('✅ Recurso interposto com sucesso! Aguarde o julgamento do tribunal.');
-      window.location.reload();
-    },
-    onError: (error) => {
-      alert(`❌ Erro ao interpor recurso: ${error.message}`);
-    },
+/** Instância para onde vai o recurso contra a decisão desta sessão. */
+function higherCourt(instancia?: string | null): string | null {
+  if (!instancia || instancia === "primeira") return "Tribunal de Justiça";
+  return instancia === "segunda" ? "STJ" : null;
+}
+
+function instanceLabel(instancia?: string | null): string {
+  return instancia === "segunda" ? "2ª Instância" : instancia === "superior" ? "3ª Instância (STJ)" : "1ª Instância";
+}
+
+// Recorrer da decisão e abrir a instância de cima
+function RecorrerForm({ session }: { session: any }) {
+  const [razoes, setRazoes] = useState("");
+  const [recorrente, setRecorrente] = useState<"defesa" | "acusacao">("defesa");
+  const escolheLado = JUDGE_ROLES.includes(session.userRole);
+  const recorrer = trpc.appeal.create.useMutation({
+    onSuccess: data => window.location.assign(`/julgamento/${data.sessionId}`),
+    onError: error => toast.error(error.message),
   });
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!razoes.trim()) {
-      alert("Por favor, preencha as razões do recurso.");
-      return;
-    }
-    if (!recorrente) {
-      alert("Por favor, identifique quem está recorrendo (defesa ou acusação).");
-      return;
-    }
-    interporRecurso.mutate({ sessionId, tipo, recorrente, razoes });
-  };
+  if (!session.verdict && !session.decisionDetails) {
+    return <p className="text-sm text-muted-foreground">O recurso fica disponível depois da sentença.</p>;
+  }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
+    <form
+      onSubmit={e => {
+        e.preventDefault();
+        recorrer.mutate({ sessionId: Number(session.id), razoes, recorrente: escolheLado ? recorrente : undefined });
+      }}
+      className="space-y-4"
+    >
+      {escolheLado && (
+        <div>
+          <label htmlFor="recorrente" className="block text-sm font-semibold mb-2">Quem está recorrendo?</label>
+          <select
+            id="recorrente"
+            value={recorrente}
+            onChange={e => setRecorrente(e.target.value as "defesa" | "acusacao")}
+            className="w-full p-2 border rounded bg-background"
+          >
+            <option value="defesa">Defesa</option>
+            <option value="acusacao">Acusação ou parte autora</option>
+          </select>
+          <p className="text-xs text-muted-foreground mt-1">Você continua como julgador, agora no tribunal de cima.</p>
+        </div>
+      )}
       <div>
-        <label className="block text-sm font-semibold mb-2">Quem está recorrendo?</label>
-        <select
-          value={recorrente}
-          onChange={(e) => setRecorrente(e.target.value)}
-          className="w-full p-2 border rounded"
-          required
-        >
-          <option value="">Selecione...</option>
-          <option value="defesa">Defesa</option>
-          <option value="acusacao">Acusação/Parte Contrária</option>
-        </select>
-      </div>
-
-      <div>
-        <label className="block text-sm font-semibold mb-2">Tipo de Recurso</label>
-        <select
-          value={tipo}
-          onChange={(e) => setTipo(e.target.value as any)}
-          className="w-full p-2 border rounded"
-        >
-          <option value="apelacao">Apelação</option>
-          <option value="agravo">Agravo</option>
-          <option value="embargos">Embargos</option>
-        </select>
-        <p className="text-xs text-muted-foreground mt-1">
-          {tipo === "apelacao" && "Recurso contra sentença de mérito"}
-          {tipo === "agravo" && "Recurso contra decisões interlocutórias"}
-          {tipo === "embargos" && "Recurso para esclarecer contradições ou omissões"}
-        </p>
-      </div>
-
-      <div>
-        <label className="block text-sm font-semibold mb-2">
-          Razões do Recurso (Argumentação Jurídica)
-        </label>
+        <label htmlFor="razoes" className="block text-sm font-semibold mb-2">O que está errado na decisão? (opcional)</label>
         <Textarea
+          id="razoes"
           value={razoes}
-          onChange={(e) => setRazoes(e.target.value)}
-          placeholder="Apresente seus argumentos jurídicos explicando por que a sentença deve ser reformada ou anulada. Cite leis, jurisprudências e princípios processuais..."
-          className="min-h-[200px]"
-          required
+          maxLength={5000}
+          onChange={e => setRazoes(e.target.value)}
+          placeholder="Ex.: a pena ficou alta demais e o juiz não considerou o laudo."
+          className="min-h-[120px]"
         />
-        <p className="text-xs text-muted-foreground mt-1">
-          💡 Foque em QUESTÕES DE DIREITO (aplicação da lei, interpretação jurídica, vícios processuais)
-        </p>
+        <p className="text-xs text-muted-foreground mt-1">Se deixar em branco, os argumentos são apresentados na sessão.</p>
       </div>
-
-      <Button
-        type="submit"
-        className="w-full"
-        disabled={interporRecurso.isPending}
-      >
-        {interporRecurso.isPending ? (
-          <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Interpondo recurso...</>
-        ) : (
-          <><Hammer className="h-4 w-4 mr-2" /> Interpor Recurso</>
-        )}
+      <Button type="submit" className="w-full" disabled={recorrer.isPending}>
+        {recorrer.isPending
+          ? <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Abrindo a sessão...</>
+          : <><Hammer className="h-4 w-4 mr-2" /> Recorrer ao {higherCourt(session.instancia)}</>}
       </Button>
     </form>
   );
@@ -155,20 +134,6 @@ function AcordaoView({ sessionId }: { sessionId: number }) {
     { appealId: appeal?.id || 0 },
     { enabled: !!appeal?.id }
   );
-
-  const julgarRecurso = trpc.appeal.judge.useMutation({
-    onSuccess: (data) => {
-      if (data.newSessionId) {
-        alert(`⚚️ Recurso julgado! Decisão: ${data.decisao.toUpperCase()}. Uma nova sessão foi criada para a próxima instância.`);
-      } else {
-        alert('⚚️ Recurso julgado! Veja a decisão dos desembargadores.');
-      }
-      window.location.reload();
-    },
-    onError: (error) => {
-      alert(`❌ Erro ao julgar recurso: ${error.message}`);
-    },
-  });
 
   if (loadingAppeal) {
     return (
@@ -190,8 +155,8 @@ function AcordaoView({ sessionId }: { sessionId: number }) {
         <div className="bg-orange-50 dark:bg-orange-950/30 p-4 rounded-lg border-l-4 border-orange-500">
           <h4 className="font-semibold text-lg mb-2">📄 Informações do Recurso</h4>
           <div className="space-y-1 text-sm">
-            <p><strong>Tipo:</strong> {appeal.tipo.charAt(0).toUpperCase() + appeal.tipo.slice(1)}</p>
-            <p><strong>Recorrente:</strong> {appeal.recorrente.charAt(0).toUpperCase() + appeal.recorrente.slice(1)}</p>
+            <p><strong>Tipo:</strong> {APPEAL_LABELS[appeal.tipo] ?? appeal.tipo}</p>
+            <p><strong>Recorrente:</strong> {appeal.recorrente === "defesa" ? "Defesa" : "Acusação ou parte autora"}</p>
             <p><strong>Status:</strong> {appeal.status === "pendente" ? "Pendente de Julgamento" : "Julgado"}</p>
           </div>
         </div>
@@ -199,28 +164,17 @@ function AcordaoView({ sessionId }: { sessionId: number }) {
         {/* Razões do Recurso */}
         <div>
           <h4 className="font-semibold text-lg mb-3">📝 Razões do Recurso</h4>
-          <p className="text-sm whitespace-pre-wrap bg-muted p-4 rounded-lg">{appeal.razoes}</p>
+          <p className="text-sm whitespace-pre-wrap bg-muted p-4 rounded-lg">{appeal.razoes || "Apresentadas na sessão."}</p>
         </div>
 
-        {/* Botão para Julgar Recurso (se ainda não foi julgado) */}
         {appeal.status === "pendente" && (
-          <Button
-            onClick={() => julgarRecurso.mutate({ appealId: appeal.id })}
-            className="w-full bg-blue-600 hover:bg-blue-700"
-            disabled={julgarRecurso.isPending}
-          >
-            {julgarRecurso.isPending ? (
-              <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Gerando votos dos desembargadores...</>
-            ) : (
-              <><Gavel className="h-4 w-4 mr-2" /> Solicitar Julgamento do Tribunal</>
-            )}
-          </Button>
+          <p className="text-sm text-muted-foreground">O recurso ainda não foi julgado. Toque em "Ir para a instância seguinte".</p>
         )}
 
         {/* Votos dos Desembargadores */}
         {appeal.status === "julgado" && judges && judges.length > 0 && (
           <div>
-            <h4 className="font-semibold text-lg mb-3 text-blue-600 dark:text-blue-400">⚖️ Votos dos Desembargadores</h4>
+            <h4 className="font-semibold text-lg mb-3 text-blue-600 dark:text-blue-400">⚖️ Votos</h4>
             <div className="space-y-4">
               {judges.map((judge: any, index: number) => (
                 <Card key={judge.id} className="border-2">
@@ -284,9 +238,9 @@ function AcordaoView({ sessionId }: { sessionId: number }) {
           <div>
             <div className="text-center py-6 bg-primary/10 rounded-lg mb-4">
               <h3 className="text-3xl font-bold text-primary mb-2">
-                {appeal.decisao === 'manter' && '✅ SENTENÇA MANTIDA'}
-                {appeal.decisao === 'reformar' && '🔄 SENTENÇA REFORMADA'}
-                {appeal.decisao === 'anular' && '❌ SENTENÇA ANULADA'}
+                {appeal.decisao === 'manter' && '✅ DECISÃO MANTIDA'}
+                {appeal.decisao === 'reformar' && '🔄 DECISÃO REFORMADA'}
+                {appeal.decisao === 'anular' && '❌ DECISÃO ANULADA'}
               </h3>
               <p className="text-sm text-muted-foreground">Decisão por Maioria</p>
             </div>
@@ -332,106 +286,35 @@ function DocumentosDoCaso({ documents, pending }: { documents?: any[]; pending: 
   );
 }
 
-// Componente para mostrar link para sessão de instância superior
-function InstanciaSuperiorLink({ sessionId }: { sessionId: number }) {
-  const { data: session } = trpc.session.getById.useQuery({ id: sessionId });
-  const { data: childSessions } = trpc.session.getChildSessions.useQuery(
-    { parentSessionId: sessionId },
-    { enabled: !!sessionId }
-  );
-
-  if (!session || !childSessions || childSessions.length === 0) return null;
-
+// Recurso em julgamento, recolhido para não ocupar a tela do celular
+function ResumoRecurso({ session }: { session: any }) {
+  const { data: appeal } = trpc.appeal.getById.useQuery({ appealId: Number(session.appealId) });
+  if (!appeal) return null;
   return (
-    <div className="mt-4 p-4 bg-blue-50 dark:bg-blue-950/30 rounded-lg border-2 border-blue-500">
-      <h4 className="font-semibold text-lg mb-3 text-blue-600 dark:text-blue-400">
-        🔺 Instâncias Superiores
-      </h4>
-      <div className="space-y-2">
-        {childSessions.map((child: any) => (
-          <a
-            key={child.id}
-            href={`/julgamento/${child.id}`}
-            className="block p-3 bg-white dark:bg-gray-800 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/30 transition-colors border border-blue-200 dark:border-blue-800"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="font-semibold">
-                  {child.instancia === 'segunda' && '🏛️ Segunda Instância - Tribunal de Justiça'}
-                  {child.instancia === 'terceira' && '🏛️ Supremo Tribunal Federal (STF) — Sessão Plenária'}
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  Status: {child.status === 'em_andamento' ? 'Em andamento' : child.status === 'concluido' ? 'Concluído' : 'Abandonado'}
-                </p>
-              </div>
-              <ChevronRight className="h-5 w-5 text-blue-500" />
-            </div>
-          </a>
-        ))}
-      </div>
-    </div>
+    <details className="shrink-0 border-b bg-card px-3 py-2 text-sm">
+      <summary className="cursor-pointer font-medium">
+        {APPEAL_LABELS[appeal.tipo] ?? "Recurso"}: {appeal.recorrente === "defesa" ? "a defesa recorreu" : "a acusação ou parte autora recorreu"}
+      </summary>
+      <p className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap">{appeal.razoes || "Os argumentos serão apresentados na sessão."}</p>
+      <a className="mt-2 inline-block text-primary underline" href={`/julgamento/${session.parentSessionId}`}>Ver o julgamento anterior</a>
+    </details>
   );
 }
 
-// Componente para mostrar resumo da instância anterior
-function ResumoInstanciaAnterior({ appealId, instancia }: { appealId: number; instancia: string }) {
-  const { data: appealData } = trpc.appeal.getById.useQuery(
-    { appealId },
-    { enabled: !!appealId }
-  );
-
-  if (!appealData) {
-    return null;
-  }
-
-  const instanciaNome = instancia === 'segunda' ? '1ª Instância' : '2ª Instância';
-  const decisaoLabel = {
-    manter: '✅ Sentença Mantida',
-    reformar: '🔄 Sentença Reformada',
-    anular: '❌ Sentença Anulada'
-  };
-
+// Depois da decisão: recorrer ou abrir o recurso que já existe
+function RecursoButton({ session, onAppeal }: { session: any; onAppeal: () => void }) {
+  const { data: children, isLoading } = trpc.session.getChildSessions.useQuery({ parentSessionId: Number(session.id) });
+  const court = higherCourt(session.instancia);
+  if (isLoading || !court) return null;
+  const child: any = children?.[0];
   return (
-    <Card className="border-2 border-blue-500 bg-blue-50 dark:bg-blue-950/30">
-      <CardHeader className="pb-3">
-        <CardTitle className="text-base flex items-center gap-2">
-          <Info className="h-5 w-5 text-blue-500" />
-          Resumo da {instanciaNome}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div>
-          <p className="text-sm font-semibold text-muted-foreground mb-1">Decisão Anterior:</p>
-          <p className="text-sm font-bold">{decisaoLabel[appealData.decisao as keyof typeof decisaoLabel]}</p>
-        </div>
-
-        <div>
-          <p className="text-sm font-semibold text-muted-foreground mb-1">Tipo de Recurso:</p>
-          <p className="text-sm">{appealData.tipo.charAt(0).toUpperCase() + appealData.tipo.slice(1)}</p>
-        </div>
-
-        <div>
-          <p className="text-sm font-semibold text-muted-foreground mb-1">Recorrente:</p>
-          <p className="text-sm">{appealData.recorrente.charAt(0).toUpperCase() + appealData.recorrente.slice(1)}</p>
-        </div>
-
-        <div>
-          <p className="text-sm font-semibold text-muted-foreground mb-2">Razões do Recurso:</p>
-          <p className="text-sm bg-white dark:bg-gray-800 p-3 rounded-lg border border-blue-200 dark:border-blue-800 whitespace-pre-wrap">
-            {appealData.razoes}
-          </p>
-        </div>
-
-        {appealData.ementa && (
-          <div>
-            <p className="text-sm font-semibold text-muted-foreground mb-2">Ementa do Acórdão:</p>
-            <p className="text-sm bg-white dark:bg-gray-800 p-3 rounded-lg border border-blue-200 dark:border-blue-800 whitespace-pre-wrap">
-              {appealData.ementa}
-            </p>
-          </div>
-        )}
-      </CardContent>
-    </Card>
+    <Button
+      variant="outline"
+      className="w-full h-9 gap-2 text-sm"
+      onClick={() => child ? window.location.assign(`/julgamento/${child.id}`) : onAppeal()}
+    >
+      <Hammer className="h-4 w-4" /> {child ? `Ir para a ${instanceLabel(child.instancia)}` : `Recorrer ao ${court}`}
+    </Button>
   );
 }
 
@@ -571,6 +454,7 @@ const roleLabels: Record<string, string> = {
   jurado: "Jurado Popular",
   desembargador: "Desembargador",
   ministro: "Ministro do STF",
+  ministro_stj: "Ministro do STJ",
   procurador_justica: "Procurador de Justiça",
   subprocurador_geral: "Subprocurador-Geral",
   sistema: "Sistema",
@@ -708,6 +592,12 @@ const roleStyles: Record<string, { bg: string; border: string; text: string; bad
     text: "text-violet-900 dark:text-violet-100",
     badge: "bg-violet-200 dark:bg-violet-800 text-violet-900 dark:text-violet-100",
   },
+  ministro_stj: {
+    bg: "bg-indigo-50 dark:bg-indigo-950",
+    border: "border-indigo-300 dark:border-indigo-700",
+    text: "text-indigo-900 dark:text-indigo-100",
+    badge: "bg-indigo-200 dark:bg-indigo-800 text-indigo-900 dark:text-indigo-100",
+  },
   procurador_justica: {
     bg: "bg-rose-50 dark:bg-rose-950",
     border: "border-rose-300 dark:border-rose-700",
@@ -788,6 +678,7 @@ export default function Trial() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [showVoteTally, setShowVoteTally] = useState(false);
   const [showFinalDecision, setShowFinalDecision] = useState(false);
+  const [showAppeal, setShowAppeal] = useState(false);
   const [confrontEvidence, setConfrontEvidence] = useState<any>(null);
   const [confrontText, setConfrontText] = useState("");
   const utils = trpc.useUtils();
@@ -1129,15 +1020,13 @@ export default function Trial() {
                 <span className={`px-2 py-0.5 text-[10px] font-bold text-white rounded-full ${
                   session.instancia === 'terceira' || trial?.area === 'stf_constitucional'
                     ? 'bg-gradient-to-r from-purple-600 to-indigo-600 shadow-sm'
-                    : session.instancia === 'segunda'
+                    : session.instancia === 'segunda' || session.instancia === 'superior'
                     ? 'bg-blue-500'
                     : 'bg-green-600'
                 }`}>
                   {session.instancia === 'terceira' || trial?.area === 'stf_constitucional'
                     ? '🏛️ STF Plenário'
-                    : session.instancia === 'segunda'
-                    ? '2ª Instância'
-                    : '1ª Instância'}
+                    : instanceLabel(session.instancia)}
                 </span>
               </div>
               <p className="text-[10px] text-muted-foreground truncate">
@@ -1205,7 +1094,7 @@ export default function Trial() {
             >
               <Gavel className="h-4 w-4" /> Decisão Final
             </Button>
-            {trial?.admiteJuri && (
+            {trial?.admiteJuri && !session.appealId && (
               <Dialog>
                 <DialogTrigger asChild>
                   <Button variant="ghost" size="sm" className="justify-start gap-2 w-full">
@@ -1259,20 +1148,17 @@ export default function Trial() {
                 </DialogContent>
               </Dialog>
             )}
-            <Dialog>
-              <DialogTrigger asChild>
-                <Button variant="ghost" size="sm" className="justify-start gap-2 w-full">
-                  <Hammer className="h-4 w-4" /> Interpor Recurso
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="w-[95vw] max-w-3xl max-h-[85vh] sm:max-h-[80vh]">
-                <DialogHeader>
-                  <DialogTitle>⚖️ Interpor Recurso</DialogTitle>
-                  <DialogDescription>Apresente suas razões para a segunda instância</DialogDescription>
-                </DialogHeader>
-                <InterporRecursoForm sessionId={sessionId} />
-              </DialogContent>
-            </Dialog>
+            {!isSTF && higherCourt(session.instancia) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="justify-start gap-2 w-full"
+                onClick={() => { setShowAppeal(true); setIsMenuOpen(false); }}
+              >
+                <Hammer className="h-4 w-4" /> Recorrer
+              </Button>
+            )}
+            {!isSTF && higherCourt(session.instancia) && (
             <Dialog>
               <DialogTrigger asChild>
                 <Button variant="ghost" size="sm" className="justify-start gap-2 w-full">
@@ -1281,12 +1167,13 @@ export default function Trial() {
               </DialogTrigger>
               <DialogContent className="w-[95vw] max-w-4xl max-h-[85vh] sm:max-h-[80vh]">
                 <DialogHeader>
-                  <DialogTitle>⚖️ Acórdão - Tribunal de Justiça</DialogTitle>
-                  <DialogDescription>Decisão colegiada dos desembargadores</DialogDescription>
+                  <DialogTitle>⚖️ Resultado do recurso</DialogTitle>
+                  <DialogDescription>Votos da instância de cima</DialogDescription>
                 </DialogHeader>
                 <AcordaoView sessionId={sessionId} />
               </DialogContent>
             </Dialog>
+            )}
             <Dialog>
               <DialogTrigger asChild>
                 <Button variant="ghost" size="sm" className="justify-start gap-2 w-full">
@@ -1309,6 +1196,16 @@ export default function Trial() {
           </div>
         </div>
       )}
+
+      <Dialog open={showAppeal} onOpenChange={setShowAppeal}>
+        <DialogContent className="w-[95vw] max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Recorrer da decisão</DialogTitle>
+            <DialogDescription>O caso sobe para o {higherCourt(session.instancia)}, com novos julgadores.</DialogDescription>
+          </DialogHeader>
+          <RecorrerForm session={session} />
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showFinalDecision} onOpenChange={setShowFinalDecision}>
         <DialogContent className="w-[95vw] max-w-4xl max-h-[85vh] sm:max-h-[80vh]">
@@ -1484,12 +1381,7 @@ export default function Trial() {
       {/* Main Content Area */}
       <main className="flex-1 min-h-0 overflow-hidden bg-muted/30 relative">
         <div className="h-full flex flex-col max-w-5xl mx-auto">
-          {/* Resumo do Caso Anterior (apenas para instâncias superiores) */}
-          {(session.instancia === 'segunda' || session.instancia === 'terceira') && session.appealId && (
-            <div className="shrink-0 p-3">
-              <ResumoInstanciaAnterior appealId={session.appealId} instancia={session.instancia} />
-            </div>
-          )}
+          {session.appealId && session.parentSessionId && <ResumoRecurso session={session} />}
 
           {/* Placar e Contexto do Plenário do STF */}
           {isSTF && (
@@ -1779,6 +1671,8 @@ export default function Trial() {
 
           {/* Composer Area - FIXO NA BASE */}
           <div className="shrink-0 p-3 bg-card border-t space-y-3">
+            {/* Recurso já julgado: não há mais o que dizer nesta sessão */}
+            {!(session.appealId && session.decisionDetails) && (<>
             {/* Turn Indicator Compacto */}
             <div className="bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded-lg p-2 text-center">
               <p className="text-xs font-semibold text-amber-900 dark:text-amber-100">
@@ -1917,6 +1811,21 @@ export default function Trial() {
                   </Button>
                 )}
               </div>
+            ) : session.userRole === "desembargador" || session.userRole === "ministro_stj" ? (
+              <div className="flex gap-1.5 overflow-x-auto pb-1 text-xs">
+                {(["manter", "reformar", "anular"] as const).map(vote => (
+                  <Button
+                    key={vote}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-[11px] px-2.5 py-0 shrink-0"
+                    onClick={() => setMessage(`Voto por ${vote} a decisão.`)}
+                  >
+                    Voto: {vote}
+                  </Button>
+                ))}
+              </div>
             ) : (
               <div className="flex gap-1.5 overflow-x-auto pb-1 text-xs">
                 <Button
@@ -1960,9 +1869,12 @@ export default function Trial() {
               </Button>
             </div>
 
+            </>)}
+
             {/* Continuar Julgamento Compacto */}
             <div className="flex flex-col gap-1">
               {session.verdict || session.decisionDetails ? (
+                <>
                 <Button
                   variant="default"
                   className="w-full h-9 gap-2 bg-green-600 hover:bg-green-700 text-sm"
@@ -1970,6 +1882,8 @@ export default function Trial() {
                 >
                   <Gavel className="h-4 w-4" /> Ver Decisão Final
                 </Button>
+                {!isSTF && <RecursoButton session={session} onAppeal={() => setShowAppeal(true)} />}
+                </>
               ) : (
                 <Button
                   onClick={handleContinuarJulgamento}

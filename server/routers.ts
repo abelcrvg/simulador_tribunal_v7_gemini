@@ -16,7 +16,7 @@ import * as db from "./db";
 import { LEGAL_CITATION_RULE, publicFacts, timelineDates } from "./ai/case-facts";
 import { buildProgressDirective, isRepeatedSpeech, leastRecentSpeaker, NO_REPEAT_NOTE } from "./ai/loop-guard";
 import { asksForClarification, asksForPlaintiff, mentionsAGU, requestPart } from "./ai/turn-taking";
-import { requireOwnedAppeal, requireOwnedSession, requireTrialAccess } from "./access-control";
+import { requireOwnedSession, requireTrialAccess } from "./access-control";
 import { generateImage } from "./_core/imageGeneration";
 import { filterKnowledge } from "./ai/knowledge";
 import {
@@ -53,20 +53,15 @@ import {
   HISTORY_RULES,
   formatHistoryForAI,
 } from "./ai/history-format";
-import { broadcastSessionMessage } from "./_core/message-events";
+import { createBroadcastMessage } from "./broadcast";
+import { appealRouter, continueAppeal, replyToUser } from "./routers_appeal";
+import { courtOf } from "./ai/appellate";
 import {
   buildUnifiedHearingPrompt,
   parseUnifiedHearingResponse,
   UNIFIED_HEARING_RESPONSE_FORMAT,
   type UnifiedHearingResult,
 } from "./ai/unified-hearing";
-
-async function createBroadcastMessage(message: any) {
-  const id = await db.createMessage(message);
-  const created = await db.getMessageById(id);
-  if (created) broadcastSessionMessage(message.sessionId, created);
-  return id;
-}
 
 // Função auxiliar para higienizar respostas da IA (cortar múltiplos papéis e menções ao usuário)
 // Função para gerar documentos visuais em background (não bloqueia)
@@ -2062,7 +2057,7 @@ FORMATO JSON:`;
           proximosPassos += "1️⃣ **Solicitar Feedback**: Clique no botão 'Solicitar Feedback' (verde) no topo da página para receber uma análise detalhada da sua performance como juiz\n\n";
         }
         
-        proximosPassos += "3️⃣ **Interpor Recurso** (opcional): Se desejar explorar instâncias superiores, você ou as partes podem interpor recurso\n\n";
+        proximosPassos += "3️⃣ **Recorrer** (opcional): toque em **Recorrer** para levar o caso à 2ª instância\n\n";
         proximosPassos += "🎓 O feedback incluirá análise da sua fundamentação legal, imparcialidade, e sugestões de melhoria!";
         
         await createBroadcastMessage({
@@ -2088,6 +2083,9 @@ FORMATO JSON:`;
         if (!session) throw new Error("Sessão não encontrada");
         if (session.userId !== ctx.user.id) throw new Error("Acesso negado");
 
+        const isAppeal = Boolean(courtOf(session.instancia));
+        if (isAppeal && session.decisionDetails) throw new Error("Este recurso já foi julgado.");
+
         const sessionParticipants = await db.getSessionParticipants(input.sessionId);
         const userParticipant = sessionParticipants.find(p => p.isUser);
         const userSenderName = userParticipant?.name || ctx.user.name || "Você";
@@ -2100,6 +2098,8 @@ FORMATO JSON:`;
           content: input.content,
           isAI: false,
         });
+
+        if (isAppeal) return replyToUser(session, input.content);
 
         // SISTEMA DE OBJEÇÕES: Detectar se usuário disse "OBJEÇÃO!"
         const isObjection = /\bobjeção\b/i.test(input.content) || /\bobjeçao\b/i.test(input.content);
@@ -2947,6 +2947,8 @@ Responda AGORA:`;
         if (!session) throw new Error("Sessão não encontrada");
         if (session.userId !== ctx.user.id) throw new Error("Acesso negado");
 
+        if (courtOf(session.instancia)) return continueAppeal(session);
+
         /** Nada a gerar: avisa o usuário em vez de não fazer nada. */
         const waitForUser = (notice: string) => ({
           role: session.userRole,
@@ -2956,7 +2958,7 @@ Responda AGORA:`;
           notice,
         });
         // Sem isto, cada toque proferia a sentença de novo.
-        if (session.status === "concluido" || session.status === "sentenciado") {
+        if (["concluido", "sentenciado", "em_recurso"].includes(session.status)) {
           return waitForUser("Este julgamento já foi encerrado. Veja a decisão em ☰ → Decisão Final.");
         }
 
@@ -3790,307 +3792,7 @@ Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}). Lembre-se: APENA
   }),
 
   // Router de recursos (apelações, agravos, embargos)
-  appeal: router({
-    // Interpor recurso
-    create: protectedProcedure
-      .input(z.object({
-        sessionId: z.number(),
-        tipo: z.enum(["apelacao", "agravo", "embargos"]),
-        recorrente: z.string(), // "defesa" ou "acusacao"
-        razoes: z.string(), // Argumentação do recurso
-      }))
-      .mutation(async ({ input, ctx }) => {
-        await requireOwnedSession(input.sessionId, ctx.user.id);
-        const appealId = await db.createAppeal({
-          sessionId: input.sessionId,
-          tipo: input.tipo,
-          recorrente: input.recorrente,
-          razoes: input.razoes,
-          status: "pendente",
-        });
-        return { appealId, success: true };
-      }),
-
-    // Buscar recurso por sessionId
-    get: protectedProcedure
-      .input(z.object({ sessionId: z.number() }))
-      .query(async ({ ctx, input }) => {
-        await requireOwnedSession(input.sessionId, ctx.user.id);
-        return await db.getAppealBySessionId(input.sessionId);
-      }),
-
-    // Buscar recurso por appealId
-    getById: protectedProcedure
-      .input(z.object({ appealId: z.number() }))
-      .query(async ({ ctx, input }) => {
-        return await requireOwnedAppeal(input.appealId, ctx.user.id);
-      }),
-
-    // Buscar votos dos desembargadores
-    getJudges: protectedProcedure
-      .input(z.object({ appealId: z.number() }))
-      .query(async ({ ctx, input }) => {
-        await requireOwnedAppeal(input.appealId, ctx.user.id);
-        return await db.getAppellateJudges(input.appealId);
-      }),
-
-    // Julgar recurso (gerar votos dos 3 desembargadores)
-    judge: protectedProcedure
-      .input(z.object({ appealId: z.number() }))
-      .mutation(async ({ ctx, input }) => {
-        // Buscar recurso
-        const appeal = await requireOwnedAppeal(input.appealId, ctx.user.id);
-
-        if (appeal.status === "julgado") throw new Error("Recurso já foi julgado");
-
-        // Buscar sessão e caso
-        const session = await requireOwnedSession(Number(appeal.sessionId), ctx.user.id);
-
-        const trial = await db.getTrialById(session.trialId);
-        if (!trial) throw new Error("Caso não encontrado");
-
-        // Buscar histórico do julgamento (instância anterior)
-        const chatHistory = await db.getSessionMessages(appeal.sessionId);
-
-        // Determinar se é segunda ou terceira instância
-        const instanciaAtual = session.instancia || "primeira";
-        const proximaInstancia = instanciaAtual === "primeira" ? "segunda" : "terceira";
-        const isTerceiraInstancia = proximaInstancia === "terceira";
-        
-        // Configurar julgadores conforme a instância
-        const julgadores = isTerceiraInstancia ? [
-          { cargo: "Ministro Relator", ordem: 1 },
-          { cargo: "Ministro 1º Vogal", ordem: 2 },
-          { cargo: "Ministro 2º Vogal", ordem: 3 },
-          { cargo: "Ministro 3º Vogal", ordem: 4 },
-          { cargo: "Ministro 4º Vogal", ordem: 5 },
-        ] : [
-          { cargo: "Relator", ordem: 1 },
-          { cargo: "1º Vogal", ordem: 2 },
-          { cargo: "2º Vogal", ordem: 3 },
-        ];
-
-        // No modo STF a instância superior é o próprio Supremo, nunca o STJ.
-        const isSTFTrial =
-          trial.area === "stf_constitucional" ||
-          session.userRole === "ministro" ||
-          session.instancia === "terceira";
-        const tribunalNome = isTerceiraInstancia
-          ? (isSTFTrial ? "Supremo Tribunal Federal (STF)" : "Superior Tribunal de Justiça (STJ)")
-          : "Tribunal de Justiça";
-        const cargoNome = isTerceiraInstancia ? "MINISTRO" : "DESEMBARGADOR";
-
-        const votos: any[] = [];
-
-        for (const julgador of julgadores) {
-          const prompt = `Você é um ${cargoNome} (${julgador.cargo}) do ${tribunalNome} brasileiro julgando um RECURSO em ${proximaInstancia} instância.
-
-=== INFORMAÇÕES DO CASO ===
-CASO: ${trial.title}
-ÁREA: ${trial.area}
-DESCRIÇÃO: ${trial.description}
-FUNDAMENTAÇÃO LEGAL: ${trial.legalBasis}
-
-=== RECURSO ===
-TIPO: ${appeal.tipo.toUpperCase()}
-RECORRENTE: ${appeal.recorrente}
-RAZÕES DO RECURSO:
-${appeal.razoes}
-
-=== HISTÓRICO DO JULGAMENTO (1ª INSTÂNCIA) ===
-${chatHistory.map(m => `${m.role}: ${m.content}`).join("\n")}
-
-=== SUA MISSÃO COMO ${julgador.cargo.toUpperCase()} ===
-
-Você deve analisar APENAS QUESTÕES DE DIREITO. Não refaça provas, não ouça testemunhas novamente.
-
-Verifique se:
-1. O juiz de primeira instância aplicou a lei CORRETAMENTE
-2. A sentença está fundamentada adequadamente
-3. Houve violação de direitos processuais
-4. A interpretação jurídica foi adequada
-
-DECIDA:
-- MANTER a sentença (se o juiz aplicou a lei corretamente)
-- REFORMAR a sentença (se houve erro na aplicação da lei)
-- ANULAR a sentença (se houve vício processual grave)
-
-FUNDAMENTE seu voto citando:
-- Artigos de lei específicos
-- Jurisprudências (STF, STJ)
-- Doutrina jurídica
-- Princípios processuais
-
-Seja TÉCNICO, OBJETIVO e FUNDAMENTADO. Seu voto deve ter entre 200-400 palavras.`;
-
-          const response = await invokeLLM({
-            messages: [
-              { role: "system", content: `Você é um ${cargoNome.toLowerCase()} experiente do ${tribunalNome}.` },
-              { role: "user", content: prompt }
-            ],
-            response_format: {
-              type: "json_schema",
-              json_schema: {
-                name: "voto_desembargador",
-                strict: true,
-                schema: {
-                  type: "object",
-                  properties: {
-                    nome: { type: "string", description: "Nome fictício do desembargador" },
-                    voto: { type: "string", enum: ["manter", "reformar", "anular"], description: "Decisão" },
-                    fundamentacao: { type: "string", description: "Fundamentação jurídica completa do voto" },
-                  },
-                  required: ["nome", "voto", "fundamentacao"],
-                  additionalProperties: false,
-                },
-              },
-            },
-          });
-
-          const messageContent = typeof response.choices[0].message.content === 'string' 
-            ? response.choices[0].message.content 
-            : JSON.stringify(response.choices[0].message.content);
-          const votoData = JSON.parse(messageContent || "{}");
-
-          votos.push({
-            cargo: julgador.cargo,
-            ...votoData,
-          });
-
-          // Salvar voto no banco
-          await db.createAppellateJudge({
-            appealId: input.appealId,
-            nome: votoData.nome,
-            cargo: julgador.cargo,
-            voto: votoData.voto,
-            fundamentacao: votoData.fundamentacao,
-          });
-        }
-
-        // Calcular decisão final (maioria - precisa de mais da metade dos votos)
-        const totalVotos = votos.length;
-        const maioriaAbsoluta = Math.ceil(totalVotos / 2);
-        
-        const contagemVotos = {
-          manter: votos.filter(v => v.voto === "manter").length,
-          reformar: votos.filter(v => v.voto === "reformar").length,
-          anular: votos.filter(v => v.voto === "anular").length,
-        };
-
-        let decisaoFinal: "manter" | "reformar" | "anular" = "manter";
-        if (contagemVotos.reformar >= maioriaAbsoluta) decisaoFinal = "reformar";
-        else if (contagemVotos.anular >= maioriaAbsoluta) decisaoFinal = "anular";
-
-        // Gerar ementa do acórdão
-        const ementaPrompt = `Gere uma EMENTA profissional de acórdão para este recurso:
-
-CASO: ${trial.title}
-RECURSO: ${appeal.tipo}
-DECISÃO: ${decisaoFinal.toUpperCase()}
-
-A ementa deve ser concisa (3-5 linhas), técnica e seguir o padrão dos tribunais brasileiros.`;
-
-        const ementaResponse = await invokeLLM({
-          messages: [
-            { role: "system", content: "Você é um assessor jurídico especializado em redigir ementas de acórdãos." },
-            { role: "user", content: ementaPrompt }
-          ],
-        });
-
-        const ementaContent = typeof ementaResponse.choices[0].message.content === 'string'
-          ? ementaResponse.choices[0].message.content
-          : JSON.stringify(ementaResponse.choices[0].message.content);
-        const ementa = ementaContent || "";
-
-        // Atualizar recurso com decisão e ementa
-        await db.updateAppeal(input.appealId, {
-          status: "julgado",
-          decisao: decisaoFinal,
-          ementa,
-          judgedAt: new Date(),
-        });
-
-        // Função para mapear progressão de cargos entre instâncias
-        const getProximoCargo = (cargoAtual: string, instanciaDestino: "segunda" | "terceira"): string => {
-          if (instanciaDestino === "segunda") {
-            // 1ª → 2ª instância
-            const mapa: Record<string, string> = {
-              "juiz": "desembargador",
-              "promotor": "procurador_justica",
-              "advogado_defesa": "advogado_defesa",
-              "defensor_publico": "defensor_publico",
-            };
-            return mapa[cargoAtual] || cargoAtual;
-          } else {
-            // 2ª → 3ª instância
-            const mapa: Record<string, string> = {
-              "desembargador": "ministro",
-              "procurador_justica": "subprocurador_geral",
-              "advogado_defesa": "advogado_defesa",
-              "defensor_publico": "defensor_publico",
-            };
-            return mapa[cargoAtual] || cargoAtual;
-          }
-        };
-
-        // Se o recurso foi REFORMADO ou ANULADO, criar nova sessão da próxima instância
-        let newSessionId: number | null = null;
-        if (decisaoFinal === "reformar" || decisaoFinal === "anular") {
-          // Aplicar progressão de cargo conforme a instância
-          const novoCargo = getProximoCargo(session.userRole, proximaInstancia);
-          
-          newSessionId = await db.createSession({
-            userId: session.userId,
-            trialId: session.trialId,
-            userRole: novoCargo as any,
-            status: "em_andamento",
-            instancia: proximaInstancia,
-            parentSessionId: session.id,
-            appealId: input.appealId,
-          });
-
-          // Criar participantes para a próxima instância
-          // Copiar participantes da instância anterior (exceto juiz/desembargador/ministro)
-          const oldParticipants = await db.getSessionParticipants(session.id);
-
-          for (const p of oldParticipants) {
-            if (p.role !== "juiz" && p.role !== "desembargador" && p.role !== "ministro") {
-              await db.createParticipant({
-                sessionId: newSessionId!, role: p.role, name: p.name, isUser: p.isUser,
-                description: p.description, personality: p.personality,
-              });
-            }
-          }
-
-          // Adicionar os julgadores como participantes
-          const roleParticipante = isTerceiraInstancia ? "ministro" : "desembargador";
-          for (const voto of votos) {
-            await db.createParticipant({
-              sessionId: newSessionId!, role: roleParticipante, name: voto.nome, isUser: false,
-              description: `${voto.cargo} - ${tribunalNome}`, personality: "Experiente, técnico, imparcial",
-            });
-          }
-
-          // Criar mensagem inicial explicando o contexto da nova instância
-          const instanciaNome = isTerceiraInstancia ? "TERCEIRA INSTÂNCIA" : "SEGUNDA INSTÂNCIA";
-          const julgadoresNome = isTerceiraInstancia ? "ministros" : "desembargadores";
-          
-          await createBroadcastMessage({
-            sessionId: newSessionId!, role: "sistema",
-            content: `**${instanciaNome} - ${tribunalNome.toUpperCase()}**\n\nO recurso de ${appeal.tipo} foi **${decisaoFinal.toUpperCase()}** pelos ${julgadoresNome}.\n\n**Ementa do Acórdão:**\n${ementa}\n\n**Votos:**\n${votos.map(v => `- **${v.nome}** (${v.cargo}): ${v.voto.toUpperCase()}\n  ${v.fundamentacao}`).join("\n\n")}\n\n---\n\nO julgamento agora prossegue em ${proximaInstancia} instância com os ${julgadoresNome}. Você continua como **${session.userRole}**.`,
-            isAI: true,
-          });
-        }
-
-        return {
-          success: true,
-          decisao: decisaoFinal,
-          ementa,
-          votos,
-          newSessionId, // Retorna o ID da nova sessão se foi criada
-        };
-      }),
-  }),
+  appeal: appealRouter,
 
   // Router de Multiplayer
   multiplayer: router({

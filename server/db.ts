@@ -357,10 +357,11 @@ export async function incrementCustomTrialPlays(id:number){const s=await dbStore
 
 // Appeals / appellate judges
 export async function createAppeal(data:RecordData){return (await insertOne("appeals",data,{status:"pendente",createdAt:now()})).id;}
-export async function getAppealBySessionId(sessionId:number){const s=await dbStore();return s.appeals.find(x=>Number(x.sessionId)===sessionId)||null;}
+export async function getAppealBySessionId(sessionId:number){const s=await dbStore();return [...s.appeals].reverse().find(x=>Number(x.sessionId)===sessionId)||null;}
 export async function getAppealById(id:number){const s=await dbStore();return byId(s.appeals,id)||null;}
 export async function getAppellateJudges(appealId:number){const s=await dbStore();return filter(s.appellateJudges,"appealId",appealId);}
+/** Troca todos os votos do recurso de uma vez: julgar de novo não os duplica. */
+export async function replaceAppellateJudges(appealId:number,votes:RecordData[]){const s=await dbStore();s.appellateJudges=s.appellateJudges.filter(x=>Number(x.appealId)!==appealId);for(const v of votes)await insertOne("appellateJudges",{...v,appealId},{createdAt:now()});}
 export async function updateAppeal(id:number,data:RecordData){const s=await dbStore();const r=byId(s.appeals,id);if(r){Object.assign(r,data);await persist();}}
-export async function createAppellateJudge(data:RecordData){return (await insertOne("appellateJudges",data,{createdAt:now()})).id;}
 
 export function getLocalDatabasePath(){return DB_PATH;}
