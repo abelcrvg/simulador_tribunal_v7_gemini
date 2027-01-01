@@ -75,7 +75,7 @@ const META_BLOCK_PATTERN = new RegExp(
   "i",
 );
 
-const NEUTRAL_FALLBACK =
+export const NEUTRAL_FALLBACK =
   "Peço vênia, Excelência, para prosseguir na apreciação do feito.";
 
 export function sanitizeAIResponse(

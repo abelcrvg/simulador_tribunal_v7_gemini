@@ -1016,7 +1016,8 @@ export default function Trial() {
   };
 
   const continuarJulgamento = trpc.message.continuar.useMutation({
-    onSuccess: () => {
+    onSuccess: (data: any) => {
+      if (data?.notice) toast.info(data.notice, { duration: 8000, position: "top-center" });
       // A fala pode ter encerrado o caso: atualiza status e veredicto.
       void utils.session.getById.invalidate({ id: sessionId });
       void utils.message.list.invalidate({ sessionId });

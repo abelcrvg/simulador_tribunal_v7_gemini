@@ -14,6 +14,7 @@ import { voiceRouter } from "./routers_voice";
 import { z } from "zod";
 import * as db from "./db";
 import { LEGAL_CITATION_RULE, publicFacts, timelineDates } from "./ai/case-facts";
+import { buildProgressDirective, isRepeatedSpeech, leastRecentSpeaker, NO_REPEAT_NOTE } from "./ai/loop-guard";
 import { asksForClarification, asksForPlaintiff, mentionsAGU, requestPart } from "./ai/turn-taking";
 import { requireOwnedAppeal, requireOwnedSession, requireTrialAccess } from "./access-control";
 import { generateImage } from "./_core/imageGeneration";
@@ -47,8 +48,7 @@ import {
 import {
   ANTI_META_INSTRUCTION,
   PORTUGUESE_ONLY_INSTRUCTION,
-  sanitizeAIResponse,
-} from "./ai/speech-sanitizer";
+  sanitizeAIResponse, NEUTRAL_FALLBACK } from "./ai/speech-sanitizer";
 import {
   HISTORY_RULES,
   formatHistoryForAI,
@@ -886,6 +886,9 @@ async function runWithConcurrencyLimit(
 
   await Promise.all(Array.from({ length: effectiveLimit }, () => worker()));
 }
+
+/** Última fala após a qual a palavra já foi oferecida ao usuário, por sessão. */
+const offeredToUser = new Map<number, number>();
 
 /** Provas e documentos ainda em geração, por caso. */
 const pendingCaseExtras = new Map<number, Promise<void>>();
@@ -2502,16 +2505,24 @@ ${nextRole === 'jurado' ? `**JURADO POPULAR:**
 
 Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}), REAGINDO DIRETAMENTE à última mensagem. Lembre-se: APENAS SUA FALA, NÃO fale por outros personagens:${isSTF ? `\n\n${stfVotingDirective}` : ''}`;
 
-        const aiResponse = await invokeLLM({
-          messages: [
-            { role: "system", content: `Você é um ${nextRole} experiente em um tribunal brasileiro. Mantenha o tom e o vocabulário do seu papel. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}` },
-            { role: "user", content: aiPrompt }
-          ],
-        });
-
-        const rawAiContent = aiResponse.choices[0]?.message?.content;
-        if (typeof rawAiContent !== 'string') throw new Error('Invalid AI response format');
-        const aiContent = sanitizeAIResponse(rawAiContent, session.userRole, userParticipantName);
+        const generateReply = async (note = "") => {
+          const aiResponse = await invokeLLM({
+            messages: [
+              { role: "system", content: `Você é um ${nextRole} experiente em um tribunal brasileiro. Mantenha o tom e o vocabulário do seu papel. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}` },
+              { role: "user", content: aiPrompt + note }
+            ],
+          });
+          const rawAiContent = aiResponse.choices[0]?.message?.content;
+          if (typeof rawAiContent !== 'string') throw new Error('Invalid AI response format');
+          return sanitizeAIResponse(rawAiContent, session.userRole, userParticipantName);
+        };
+        let aiContent = await generateReply();
+        const isVote = isSTF && /\[\s*(?:VOTO|DIVERG)/i.test(aiContent);
+        if (!isVote && (aiContent === NEUTRAL_FALLBACK || isRepeatedSpeech(aiContent, messageHistory as any, speakerName))) {
+          console.log(`[send] ${speakerName} repetiu uma fala; pedindo outra.`);
+          // Se a segunda tentativa falhar, a primeira ainda serve de resposta.
+          aiContent = await generateReply(NO_REPEAT_NOTE).catch(() => aiContent);
+        }
 
         // Salvar resposta da IA
         const aiMessageId = await createBroadcastMessage({
@@ -2698,7 +2709,8 @@ Responda AGORA:`;
                 typeof followUpContentText === "string"
                   ? sanitizeAIResponse(followUpContentText, session.userRole, userSenderName)
                   : followUpContentText;
-              if (typeof followUpContent === 'string' && followUpContent.trim()) {
+              // Resposta automática repetida não acrescenta nada: não publica.
+              if (typeof followUpContent === 'string' && followUpContent.trim() && !isRepeatedSpeech(followUpContent, updatedHistory as any, targetParticipant.name)) {
                 await createBroadcastMessage({
                   sessionId: input.sessionId,
                   role: targetParticipant.role,
@@ -2935,6 +2947,19 @@ Responda AGORA:`;
         if (!session) throw new Error("Sessão não encontrada");
         if (session.userId !== ctx.user.id) throw new Error("Acesso negado");
 
+        /** Nada a gerar: avisa o usuário em vez de não fazer nada. */
+        const waitForUser = (notice: string) => ({
+          role: session.userRole,
+          content: null,
+          waitingForUser: true,
+          voluntaryUserOpportunity: true,
+          notice,
+        });
+        // Sem isto, cada toque proferia a sentença de novo.
+        if (session.status === "concluido" || session.status === "sentenciado") {
+          return waitForUser("Este julgamento já foi encerrado. Veja a decisão em ☰ → Decisão Final.");
+        }
+
         // Buscar histórico de mensagens
         const messageHistory = await db.getSessionMessages(input.sessionId);
         if (messageHistory.length === 0) {
@@ -3026,6 +3051,9 @@ Responda AGORA:`;
 
         // Placar em tempo real respeitando o rito: debate primeiro; só exige
         // voto explícito depois que a votação for aberta.
+        const userPassed = offeredToUser.get(input.sessionId) === lastMessage.id;
+        let forcedSpeaker: any = null;
+        let votingOpen = false;
         let stfVotingDirective = "";
         let stfRelatorPosition: STFPosition | undefined;
         if (isSTF) {
@@ -3051,6 +3079,42 @@ Responda AGORA:`;
             proclamationRequested: stfProclamationRequested(messageHistory as any),
             presidentName: presidencyNow.presidentName,
           });
+
+          // Votação aberta: um voto por vez, sem voltar a quem já votou.
+          votingOpen = stfStageOf(messageHistory as any, presidencyNow) === "votacao";
+          if (votingOpen) {
+            const voted = new Set(votesNow.filter(v => v.status === "votado").map(v => v.ministerName));
+            const pending = aiParticipants.filter(p => p.role === "ministro" && !voted.has(p.name));
+            forcedSpeaker = leastRecentSpeaker(pending, messageHistory as any) ?? null;
+            if (!forcedSpeaker) {
+              const userVoted = !userParticipant || voted.has(userParticipant.name);
+              if (tallyNow.podeProclamar && (userVoted || userPassed)) {
+                return await runSTFProclamation(input.sessionId);
+              }
+              offeredToUser.set(input.sessionId, lastMessage.id);
+              return waitForUser(
+                userVoted
+                  ? "Todos votaram, mas não houve maioria. Você pode mudar o seu voto para decidir o julgamento."
+                  : `Todos os outros ministros já votaram. Falta o seu: escreva "Voto pela procedência" ou "Voto pela improcedência".${tallyNow.podeProclamar ? " Se preferir não votar, toque em Continuar de novo." : ""}`,
+              );
+            }
+            stfVotingDirective += "\nSe você pediu vista antes, devolva os autos agora e vote.";
+          }
+        }
+
+        // Calculado antes da decisão: quando o julgamento vai ser concluído,
+        // a sentença final exige o prompt próprio e o fluxo clássico (2 chamadas).
+        const shouldConclude = (realMessages.length > 15 && (
+                               lastMessage.content.toLowerCase().includes('encerrar') ||
+                               lastMessage.content.toLowerCase().includes('concluir') ||
+                               lastMessage.content.toLowerCase().includes('sentenca') ||
+                               lastMessage.content.toLowerCase().includes('sentença') ||
+                               lastMessage.content.toLowerCase().includes('veredicto') ||
+                               lastMessage.content.toLowerCase().includes('decisão final')));
+
+        // A sentença é do juiz: sem isto, outro personagem podia falar no lugar.
+        if (shouldConclude && !isSTF) {
+          forcedSpeaker = aiParticipants.find(p => p.role === "juiz") ?? null;
         }
 
         const directorPrompt = buildHearingDirectorPrompt({
@@ -3061,18 +3125,13 @@ Responda AGORA:`;
           userRole: session.userRole,
           userName: userParticipant?.name || "Usuário",
           instancia: session.instancia,
+        }) + buildProgressDirective({
+          messages: messageHistory as any,
+          participants,
+          isSTF,
+          userPassed,
+          nextSpeaker: forcedSpeaker?.name,
         }) + (isSTF ? `\n\n${stfVotingDirective}` : "");
-
-        // Calculado antes da decisão: quando o julgamento vai ser concluído,
-        // a sentença final exige o prompt próprio e o fluxo clássico (2 chamadas).
-        const shouldConclude = session.status === 'concluido' ||
-                              (realMessages.length > 15 && (
-                               lastMessage.content.toLowerCase().includes('encerrar') ||
-                               lastMessage.content.toLowerCase().includes('concluir') ||
-                               lastMessage.content.toLowerCase().includes('sentenca') ||
-                               lastMessage.content.toLowerCase().includes('sentença') ||
-                               lastMessage.content.toLowerCase().includes('veredicto') ||
-                               lastMessage.content.toLowerCase().includes('decisão final')));
 
         // UM provedor gratuito responde decisão + fala no mesmo JSON. Se o
         // modelo não cumprir o contrato, caímos para o fluxo antigo abaixo.
@@ -3234,18 +3293,17 @@ Responda AGORA:`;
           normalizeForMatch(unifiedSpeakerName) === normalizeForMatch(userParticipant.name),
         );
 
-        if (userExplicitlyTargeted) {
+        if (userExplicitlyTargeted && !forcedSpeaker && !userPassed) {
+          offeredToUser.set(input.sessionId, lastMessage.id);
           console.log(`[DEBUG Diretor] Palavra concedida ao usuário (${session.userRole}). Aguardando manifestação voluntária.`);
-          return {
-            role: session.userRole,
-            content: null,
-            waitingForUser: true,
-            voluntaryUserOpportunity: true,
-          };
+          return waitForUser("É a sua vez de falar. Se não quiser, toque em Continuar de novo e o julgamento segue.");
         }
 
         // Selecionar o participante de IA que se manifestará, priorizando o nome:
-        let speakingParticipant: any = (namedFromSpeech as any) || null;
+        let speakingParticipant: any = forcedSpeaker || (namedFromSpeech as any) || null;
+        if (!speakingParticipant && userExplicitlyTargeted) {
+          speakingParticipant = leastRecentSpeaker(aiParticipants, messageHistory as any) ?? null;
+        }
 
         if (!speakingParticipant && candidateTarget && candidateTarget !== "usuario") {
           // O Diretor clássico escreve o alvo no texto ("Passo a palavra ao
@@ -3451,37 +3509,79 @@ Analise o histórico acima e identifique o que deve acontecer agora:
 Responda AGORA como ${nextRole.toUpperCase()} (${speakerName}). Lembre-se: APENAS SUA FALA, NÃO fale por outros personagens:`;
         }
 
-        let rawAiContent: string;
-        if (unifiedSpeech !== null) {
-          rawAiContent = unifiedSpeech;
-        } else {
+        const generateSpeech = async (note = "") => {
           const aiResponse = await invokeLLM({
             messages: [
               { role: "system", content: `Você é um ${nextRole} experiente em um tribunal brasileiro. ${ANTI_META_INSTRUCTION} ${PORTUGUESE_ONLY_INSTRUCTION}` },
-              { role: "user", content: aiPrompt }
+              { role: "user", content: aiPrompt + note }
             ],
             maxTokens: 2200,
           });
-
           const content = aiResponse.choices[0]?.message?.content;
           if (typeof content !== 'string') {
             throw new Error("Resposta inválida da IA");
           }
-          rawAiContent = content;
-        }
-        const aiContent = sanitizeAIResponse(rawAiContent, session.userRole, userParticipantName);
+          return sanitizeAIResponse(content, session.userRole, userParticipantName);
+        };
+        const castsVote = (speech: string) =>
+          createSTFVoteFromSpeech({
+            speech,
+            participant: speakingParticipant,
+            relatorPosition: stfRelatorPosition,
+          })?.status === "votado";
+        // Votos parecidos entre si são normais; sentença também repete o debate.
+        const needsAnother = (speech: string) => {
+          if (shouldConclude) return false;
+          if (votingOpen && nextRole === "ministro") return !castsVote(speech);
+          return speech === NEUTRAL_FALLBACK || isRepeatedSpeech(speech, realMessages as any, speakerName);
+        };
 
-        // PROTEÇÃO CONTRA DUPLICAÇÃO: apenas avisa; nunca trava o fluxo.
-        // Lançar erro aqui impedia o histórico de avançar e o próximo clique
-        // gerava a mesma resposta, prendendo o usuário num loop.
-        const lastMessageInDb = messageHistory[messageHistory.length - 1];
-        const isDuplicate = lastMessageInDb &&
-                           lastMessageInDb.role === nextRole &&
-                           lastMessageInDb.content.trim() === aiContent.trim() &&
-                           lastMessageInDb.isAI === true;
+        let aiContent = unifiedSpeech !== null
+          ? sanitizeAIResponse(unifiedSpeech, session.userRole, userParticipantName)
+          : await generateSpeech();
 
-        if (isDuplicate) {
-          console.log(`[AVISO continuar] Resposta idêntica à última fala; registrando assim mesmo para não travar o fluxo.`);
+        if (needsAnother(aiContent)) {
+          console.log(`[continuar] Fala repetida ou sem voto de ${speakerName}; pedindo outra.`);
+          aiContent = await generateSpeech(
+            votingOpen ? "\n\nVocê ainda não votou. Comece com [VOTO] e diga se vota pela procedência ou pela improcedência." : NO_REPEAT_NOTE,
+          );
+          // Repetiu de novo: quem conduz a sessão muda de assunto ou de etapa.
+          if (!votingOpen && needsAnother(aiContent)) {
+            console.log("[continuar] Repetição persistente; avançando a audiência.");
+            const chair: any = isSTF
+              ? findSTFOffice(aiParticipants as any, "presidente") || aiParticipants.find(p => p.role === "ministro")
+              : aiParticipants.find(p => p.role === "juiz");
+            const other = leastRecentSpeaker(
+              aiParticipants.filter(p => p.name !== speakerName && p.name !== chair?.name),
+              messageHistory as any,
+            );
+            const canClose = isSTF
+              ? realMessages.filter(m => m.role === "ministro").length >= 5
+              : realMessages.length > 15;
+            const advance = canClose
+              ? isSTF
+                ? "As manifestações já se repetem e a matéria está suficientemente debatida. Encerro os debates. Passo à votação."
+                : "Os pontos principais já foram debatidos. Se alguém ainda tiver algo novo, fale agora. Do contrário, vou encerrar a instrução e proferir a sentença."
+              : other
+                ? `Esse ponto já está registrado nos autos. Para avançarmos, passo a palavra a ${other.name}.`
+                : null;
+            if (!chair || !advance || isRepeatedSpeech(advance, realMessages as any)) {
+              offeredToUser.set(input.sessionId, lastMessage.id);
+              return waitForUser(
+                session.userRole === "juiz"
+                  ? "As partes não têm nada novo a dizer. Faça uma pergunta, chame outra pessoa ou dê a sentença em ☰ → Decisão Final."
+                  : "Os personagens não têm nada novo a dizer neste ponto. Faça uma pergunta ou mude de assunto.",
+              );
+            }
+            await createBroadcastMessage({
+              sessionId: input.sessionId,
+              role: chair.role,
+              content: advance,
+              isAI: true,
+              senderName: chair.name,
+            });
+            return { role: chair.role, content: advance };
+          }
         }
 
         // Salvar mensagem da IA (senderName identifica o ministro/personagem correto)
