@@ -11,6 +11,7 @@ const roleLabels: Record<string, string> = {
   ministro: "Ministro do STF",
   desembargador: "Desembargador",
   ministro_stj: "Ministro do STJ",
+  ministro_stf: "Ministro do STF",
   juiz: "Juiz",
   advogado_defesa: "Advogado de Defesa",
   promotor: "Promotor",
@@ -151,6 +152,7 @@ export default function MySessions() {
                             <Badge variant="outline">{roleLabels[session.userRole] ?? session.userRole.replace(/_/g, " ")}</Badge>
                             {session.instancia === "segunda" && <Badge variant="outline">2ª instância</Badge>}
                             {session.instancia === "superior" && <Badge variant="outline">STJ</Badge>}
+                            {session.instancia === "supremo" && <Badge variant="outline">Recurso no STF</Badge>}
                           </div>
                           <CardTitle className="text-lg">Sessão #{session.id}</CardTitle>
                           <CardDescription>

@@ -6,7 +6,7 @@ import { requireOwnedAppeal, requireOwnedSession } from "./access-control";
 import { createBroadcastMessage } from "./broadcast";
 import {
   COURTS, courtOf, hearingSteps, isAppellateJudge, isCriminalArea, JUDGE_POOL, nextInstance, nextStep,
-  parseAppealVote, sideLabel, sideOfRole, tallyAppeal, type AppealSide, type AppealVote, type Court,
+  parseAdmissionVote, parseAppealVote, sideLabel, sideOfRole, STF_REFUSAL_VOTES, tallyAppeal, type AdmissionVote, type AppealSide, type AppealVote,
 } from "./ai/appellate";
 import { LEGAL_CITATION_RULE, publicFacts } from "./ai/case-facts";
 import { formatHistoryForAI, HISTORY_RULES } from "./ai/history-format";
@@ -33,6 +33,15 @@ function decisionText(session: any): string {
   return text.length > 3500 ? `${text.slice(0, 3500)}…` : text || "Sem registro.";
 }
 
+/** Resultado de cada instância por onde o caso já passou, da primeira à última. */
+async function previousDecisions(parent: any): Promise<string> {
+  const lines: string[] = [];
+  for (let s = parent; s; s = s.parentSessionId ? await db.getSessionById(s.parentSessionId) : null) {
+    lines.unshift(`- ${courtOf(s.instancia)?.nome ?? "1ª instância"}: ${decisionText(s).slice(0, 600)}`);
+  }
+  return lines.length > 1 ? `\n\n=== O CAMINHO DO CASO ATÉ AQUI ===\n${lines.join("\n")}` : "";
+}
+
 async function loadHearing(session: any) {
   const [trial, people, messages, appeal, parent] = await Promise.all([
     db.getTrialById(session.trialId),
@@ -43,11 +52,16 @@ async function loadHearing(session: any) {
   ]);
   const court = courtOf(session.instancia);
   if (!trial || !appeal || !court) throw new Error("Recurso não encontrado");
+  // No STF vota-se primeiro se o recurso é aceito; só então se debate o mérito.
+  const admission = session.instancia === "supremo" && !appeal.admissibilidade;
+  const steps = hearingSteps(people as any, appeal.recorrente === "acusacao" ? "acusacao" : "defesa");
   const real = messages.filter((m: any) => m.role !== "sistema" && m.content);
   return {
     session, trial, people, messages, real, appeal, parent, court,
     user: people.find((p: any) => p.isUser),
-    steps: hearingSteps(people as any, appeal.recorrente === "acusacao" ? "acusacao" : "defesa"),
+    admission,
+    path: await previousDecisions(parent),
+    steps: admission ? steps.filter(s => !s.debate) : steps,
     spoke: new Set<string>(real.map((m: any) => String(m.senderName))),
   };
 }
@@ -61,7 +75,7 @@ Fatos: ${publicFacts(h.trial.facts)}
 Base legal: ${h.trial.legalBasis}
 
 === DECISÃO RECORRIDA ===
-${decisionText(h.parent)}
+${decisionText(h.parent)}${h.path}
 
 === RECURSO (${h.court.recurso}) ===
 Quem recorreu: ${sideLabel(h.appeal.recorrente as AppealSide, h.trial.area)}
@@ -82,7 +96,7 @@ ${caseContext(h)}
 ${HISTORY_RULES}
 
 === REGRAS DESTA INSTÂNCIA ===
-- ${h.court.foco}
+- ${h.court.foco}${h.admission ? "\n- Fase atual: o tribunal ainda vai decidir se ACEITA o recurso. Trate de qual direito da Constituição está em jogo e se o tema importa para outros casos." : ""}
 - Não há testemunhas, peritos nem interrogatório aqui. Não invente prova nova.
 - ${LEGAL_CITATION_RULE}
 - Nunca fale por ${h.user?.name || "outra pessoa"}.
@@ -121,10 +135,13 @@ const waitForUser = (session: any, notice: string) => ({
 
 const CLOSED_NOTICE = "Este recurso já foi julgado. Veja o resultado em ☰ → Decisão Final.";
 
-function userVote(h: Hearing): { vote: AppealVote; text: string } | null {
+const parseVote = (h: Hearing, text: string): AppealVote | AdmissionVote | null =>
+  h.admission ? parseAdmissionVote(text) : parseAppealVote(text);
+
+function userVote(h: Hearing): { vote: AppealVote | AdmissionVote; text: string } | null {
   if (!h.user || !isAppellateJudge(h.user.role)) return null;
   for (const m of [...h.real].reverse()) {
-    const vote = m.isAI ? null : parseAppealVote(m.content);
+    const vote = m.isAI ? null : parseVote(h, m.content);
     if (vote) return { vote, text: m.content };
   }
   return null;
@@ -154,7 +171,7 @@ export async function replyToUser(session: any, text: string) {
   const h = await loadHearing(session);
   const others = h.people.filter((p: any) => !p.isUser);
   const pending = h.steps.find(s => !s.person.isUser && !h.spoke.has(s.person.name));
-  const voted = h.user && isAppellateJudge(h.user.role) && parseAppealVote(text);
+  const voted = h.user && isAppellateJudge(h.user.role) && parseVote(h, text);
   if (voted && !pending) return judgeAppeal(h);
 
   const said = new Set(text.toLowerCase().split(/[\s,.!?;:"()]+/));
@@ -167,19 +184,18 @@ export async function replyToUser(session: any, text: string) {
   return speak(h, person, task);
 }
 
-async function judgeAppeal(h: Hearing) {
-  const { session, appeal, court } = h;
-  if (judging.has(session.id)) throw new Error("Os votos já estão sendo colhidos. Aguarde.");
-  judging.add(session.id);
-  try {
-    const judges = h.people.filter((p: any) => !p.isUser && isAppellateJudge(p.role));
-    const own = userVote(h);
-    const response = await invokeLLM({
-      messages: [
-        { role: "system", content: `Você redige o julgamento de recursos em tribunais brasileiros. ${PORTUGUESE_ONLY_INSTRUCTION} Responda estritamente em JSON.` },
-        {
-          role: "user",
-          content: `Colha os votos do ${court.nome} neste recurso.
+/** Uma chamada de IA para todos os votos. Resposta incompleta vira erro, sem salvar nada. */
+async function collectVotes<V extends string>(h: Hearing, options: readonly V[], rules: string, extra: string) {
+  const { court } = h;
+  const judges = h.people.filter((p: any) => !p.isUser && isAppellateJudge(p.role));
+  const own = userVote(h);
+  const words = judges.length > 5 ? "de 30 a 50 palavras" : "de 40 a 90 palavras";
+  const response = await invokeLLM({
+    messages: [
+      { role: "system", content: `Você redige o julgamento de recursos em tribunais brasileiros. ${PORTUGUESE_ONLY_INSTRUCTION} Responda estritamente em JSON.` },
+      {
+        role: "user",
+        content: `Colha os votos do ${court.nome} neste recurso.
 
 ${caseContext(h)}
 
@@ -190,89 +206,138 @@ ${own ? `\n${h.user?.name} já votou: ${own.vote}. Conte esse voto, mas não o r
 === REGRAS ===
 - ${court.foco}
 - Cada julgador decide sozinho, conforme a própria personalidade e o que foi dito na sessão. Podem divergir.
-- "manter": a decisão estava certa. "reformar": muda o resultado. "anular": houve falha grave e o processo deve voltar.
+${rules}
 - "nome": exatamente como na lista, um voto por julgador.
-- "fundamentacao": de 40 a 90 palavras, em linguagem clara.
-- "ementa": resumo do julgamento em até 60 palavras, conforme a maioria. Empate mantém a decisão.
-- "novaDecisao": o que passa a valer se a maioria reformar, em uma ou duas frases.
+- "fundamentacao": ${words}, em linguagem clara. Diga o argumento concreto daquele julgador, sem repetir o dos colegas.
 - ${LEGAL_CITATION_RULE}`,
-        },
-      ],
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "julgamento_recurso",
-          strict: true,
-          schema: {
-            type: "object",
-            properties: {
-              votos: {
-                type: "array",
-                items: {
-                  type: "object",
-                  properties: {
-                    nome: { type: "string" },
-                    voto: { type: "string", enum: ["manter", "reformar", "anular"] },
-                    fundamentacao: { type: "string" },
-                  },
-                  required: ["nome", "voto", "fundamentacao"],
-                  additionalProperties: false,
+      },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "julgamento_recurso",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            votos: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  nome: { type: "string" },
+                  voto: { type: "string", enum: [...options] },
+                  fundamentacao: { type: "string" },
                 },
+                required: ["nome", "voto", "fundamentacao"],
+                additionalProperties: false,
               },
-              ementa: { type: "string" },
-              novaDecisao: { type: "string" },
             },
-            required: ["votos", "ementa", "novaDecisao"],
-            additionalProperties: false,
+            ementa: { type: "string" },
+            [extra]: { type: "string" },
           },
+          required: ["votos", "ementa", extra],
+          additionalProperties: false,
         },
       },
-      maxTokens: 3000,
+    },
+    maxTokens: judges.length > 5 ? 4000 : 3000,
+  });
+
+  let result: any = null;
+  try {
+    result = JSON.parse(String(response.choices[0]?.message?.content ?? ""));
+  } catch {
+    // Tratado abaixo.
+  }
+  const list: any[] = Array.isArray(result?.votos) ? result.votos : [];
+  const votes = judges.map((p: any, i: number) => {
+    const found = list.find(v => v?.nome === p.name) ?? list[i];
+    return { nome: p.name as string, cargo: String(p.description || court.nome), voto: found?.voto as V, fundamentacao: String(found?.fundamentacao || "") };
+  });
+  if (!votes.length || votes.some(v => !options.includes(v.voto) || !v.fundamentacao)) {
+    throw new Error("A IA não devolveu todos os votos. Toque em Continuar para tentar de novo.");
+  }
+  if (own && h.user) votes.push({ nome: h.user.name, cargo: String(h.user.description || court.nome), voto: own.vote as V, fundamentacao: own.text });
+  return {
+    votes,
+    ementa: String(result.ementa || ""),
+    extra: String(result[extra] || ""),
+    text: votes.map(v => `**${v.nome}** (${v.cargo.split(" — ")[0]}): **${v.voto.toUpperCase()}**\n${v.fundamentacao}`).join("\n\n"),
+  };
+}
+
+/** Salva o resultado, encerra a sessão e publica todos os votos na conversa. */
+async function closeAppeal(h: Hearing, data: {
+  titulo: string; dispositivo: string; ementa: string; text: string; votes: any[]; appeal: Record<string, unknown>;
+}) {
+  const { session, appeal } = h;
+  const proxima = nextInstance(session.instancia);
+  await db.replaceAppellateJudges(appeal.id, data.votes);
+  await db.updateAppeal(appeal.id, { status: "julgado", ementa: data.ementa, judgedAt: new Date(), ...data.appeal });
+  await db.updateSessionDecision(session.id, JSON.stringify({
+    veredicto: data.titulo,
+    dispositivo: data.dispositivo,
+    sentencaFundamentada: `${data.ementa}\n\n${data.text.replace(/\*\*/g, "")}`,
+    recursosCabiveis: proxima ? [`${COURTS[proxima].recurso} ao ${COURTS[proxima].nome}`] : [],
+  }), "sentenciado");
+  if (h.parent) await db.updateSessionStatus(h.parent.id, "concluido");
+  const content = `⚖️ **${data.titulo.toUpperCase()}**\n\n${data.dispositivo}\n\n${data.text}`;
+  await createBroadcastMessage({ sessionId: session.id, role: "sistema", content, isAI: true });
+  return content;
+}
+
+/** STF, primeira votação: o recurso é aceito? Os argumentos aparecem nos dois casos. */
+async function decideAdmission(h: Hearing) {
+  const { votes, ementa, extra, text } = await collectVotes(h, ["aceitar", "recusar"] as const, `- Vote-se agora APENAS se o recurso é aceito, não quem tem razão.
+- "aceitar": há uma questão da Constituição e ela importa para além deste caso. "recusar": falta um desses requisitos, ou o recurso só quer rever provas.
+- O recurso só é recusado com ${STF_REFUSAL_VOTES} votos para "recusar".
+- "ementa": resumo da análise em até 60 palavras.
+- "questao": a questão constitucional discutida, em uma frase.`, "questao");
+  const recusar = votes.filter(v => v.voto === "recusar").length;
+  const placar = `aceitar ${votes.length - recusar}, recusar ${recusar}`;
+
+  if (recusar >= STF_REFUSAL_VOTES) {
+    const content = await closeAppeal(h, {
+      titulo: "recurso recusado pelo STF",
+      dispositivo: `O STF analisou e não aceitou o recurso (${placar}). Continua valendo a decisão do STJ, e não cabe mais recurso.`,
+      ementa, text, votes, appeal: { admissibilidade: "recusado", decisao: "manter" },
     });
+    return { role: "sistema", content, admissao: "recusado" as const };
+  }
 
-    // Nada é salvo antes de todos os votos estarem certos: dá para repetir.
-    let result: any = null;
-    try {
-      result = JSON.parse(String(response.choices[0]?.message?.content ?? ""));
-    } catch {
-      // Tratado abaixo.
-    }
-    const list: any[] = Array.isArray(result?.votos) ? result.votos : [];
-    const votes = judges.map((p: any, i: number) => {
-      const found = list.find(v => v?.nome === p.name) ?? list[i];
-      return { nome: p.name as string, cargo: String(p.description || court.nome), voto: found?.voto as AppealVote, fundamentacao: String(found?.fundamentacao || "") };
-    });
-    if (!votes.length || votes.some(v => !(v.voto in VOTE_LABEL) || !v.fundamentacao)) {
-      throw new Error("A IA não devolveu todos os votos. Toque em Continuar para tentar de novo.");
-    }
-    if (own && h.user) votes.push({ nome: h.user.name, cargo: String(h.user.description || court.nome), voto: own.vote, fundamentacao: own.text });
+  await db.updateAppeal(h.appeal.id, { admissibilidade: "aceito" });
+  const content = `🏛️ **RECURSO ACEITO PELO STF** (${placar})\n\n${extra ? `**Questão em julgamento:** ${extra}\n\n` : ""}${text}\n\n---\n\nAgora o Plenário debate e vota se a decisão do STJ é mantida, reformada ou anulada. Para recusar seriam necessários ${STF_REFUSAL_VOTES} votos.`;
+  await createBroadcastMessage({ sessionId: h.session.id, role: "sistema", content, isAI: true });
+  return { role: "sistema", content, admissao: "aceito" as const };
+}
 
-    const { decisao, placar } = tallyAppeal(votes.map(v => v.voto));
-    const ementa = String(result.ementa || "");
-    const contagem = `manter ${placar.manter}, reformar ${placar.reformar}, anular ${placar.anular}`;
-    const efeito =
-      decisao === "manter" ? "Continua valendo o que havia sido decidido."
-        : decisao === "reformar" ? String(result.novaDecisao || "")
-          : "O processo volta à 1ª instância para novo julgamento.";
-    const dispositivo = `Decisão ${VOTE_LABEL[decisao]} (${contagem}). ${efeito}`.trim();
-    const votosTexto = votes.map(v => `${v.nome} (${v.cargo}): ${v.voto.toUpperCase()}\n${v.fundamentacao}`).join("\n\n");
-    const proxima = nextInstance(session.instancia);
+async function decideMerits(h: Hearing) {
+  const { votes, ementa, extra, text } = await collectVotes(h, ["manter", "reformar", "anular"] as const, `- "manter": a decisão estava certa. "reformar": muda o resultado. "anular": houve falha grave e o processo deve voltar.
+- "ementa": resumo do julgamento em até 60 palavras, conforme a maioria. Empate mantém a decisão.
+- "novaDecisao": o que passa a valer se a maioria reformar, em uma ou duas frases.`, "novaDecisao");
+  const { decisao, placar } = tallyAppeal(votes.map(v => v.voto));
+  const efeito =
+    decisao === "manter" ? "Continua valendo o que havia sido decidido."
+      : decisao === "reformar" ? extra
+        : "O processo volta à 1ª instância para novo julgamento.";
+  const fim = nextInstance(h.session.instancia) ? "" : " A decisão é definitiva.";
+  const content = await closeAppeal(h, {
+    titulo: `decisão ${VOTE_LABEL[decisao]}`,
+    dispositivo: `Decisão ${VOTE_LABEL[decisao]} (manter ${placar.manter}, reformar ${placar.reformar}, anular ${placar.anular}). ${efeito}${fim}`,
+    ementa, text, votes, appeal: { decisao },
+  });
+  return { role: "sistema", content, decisao };
+}
 
-    await db.replaceAppellateJudges(appeal.id, votes);
-    await db.updateAppeal(appeal.id, { status: "julgado", decisao, ementa, judgedAt: new Date() });
-    await db.updateSessionDecision(session.id, JSON.stringify({
-      veredicto: `decisão ${VOTE_LABEL[decisao]}`,
-      dispositivo,
-      sentencaFundamentada: `${ementa}\n\n${votosTexto}`,
-      recursosCabiveis: proxima ? [`${COURTS[proxima].recurso} ao ${COURTS[proxima].nome}`] : [],
-    }), "sentenciado");
-    if (h.parent) await db.updateSessionStatus(h.parent.id, "concluido");
-
-    const content = `⚖️ **RECURSO JULGADO: DECISÃO ${VOTE_LABEL[decisao].toUpperCase()}**\n\n${dispositivo}\n\n${votosTexto}`;
-    await createBroadcastMessage({ sessionId: session.id, role: "sistema", content, isAI: true });
-    return { role: "sistema", content, decisao };
+async function judgeAppeal(h: Hearing) {
+  const id = Number(h.session.id);
+  if (judging.has(id)) throw new Error("Os votos já estão sendo colhidos. Aguarde.");
+  judging.add(id);
+  try {
+    return await (h.admission ? decideAdmission(h) : decideMerits(h));
   } finally {
-    judging.delete(session.id);
+    judging.delete(id);
   }
 }
 
@@ -322,9 +387,12 @@ async function openHigherCourt(session: any, trial: any, instancia: keyof typeof
   const papel = !userSide
     ? `Você agora é **relator** e dá um dos ${court.cargos.length} votos.`
     : `Você fala por **${sideLabel(userSide, trial.area)}**, que ${userSide === recorrente ? "recorreu" : "responde ao recurso"}.`;
+  const rito = instancia === "supremo"
+    ? `Primeiro o Plenário ouve o relatório e as partes e vota se **aceita** o recurso. São precisos ${STF_REFUSAL_VOTES} votos para recusar. Se aceitar, debate e vota o resultado. Os argumentos de cada ministro aparecem nos dois casos.`
+    : "A ordem é: relatório, quem recorreu, quem responde, comentários dos julgadores e votos.";
   await createBroadcastMessage({
     sessionId, role: "sistema", senderName: "Tribunal", isAI: true,
-    content: `🏛️ **${court.ordem.toUpperCase()}: ${court.nome}**\n\nEm julgamento a ${court.recurso} no caso "${trial.title}". Quem recorreu: ${sideLabel(recorrente, trial.area)}.\n\n${papel}\n\nA ordem é: relatório, quem recorreu, quem responde, comentários dos julgadores e votos. Toque em **Continuar Julgamento** para avançar.`.replace("a recurso especial", "o recurso especial"),
+    content: `🏛️ **${court.ordem.toUpperCase()}: ${court.nome}**\n\nEm julgamento ${court.recurso.startsWith("recurso") ? "o" : "a"} ${court.recurso} no caso "${trial.title}". Quem recorreu: ${sideLabel(recorrente, trial.area)}.\n\n${papel}\n\n${rito} Toque em **Continuar Julgamento** para avançar.`,
   });
   return sessionId;
 }
@@ -389,7 +457,7 @@ export const appealRouter = router({
       if (hasDecision(session)) throw new Error("Recurso já foi julgado");
       const h = await loadHearing(session);
       if (!h.real.length) throw new Error("Ouça pelo menos uma fala antes de pedir os votos.");
-      if (h.user && isAppellateJudge(h.user.role) && !userVote(h)) throw new Error("Falta o seu voto: manter, reformar ou anular.");
+      if (h.user && isAppellateJudge(h.user.role) && !userVote(h)) throw new Error(`Falta o seu voto: ${h.admission ? "aceitar ou recusar o recurso" : "manter, reformar ou anular"}.`);
       return judgeAppeal(h);
     }),
 });

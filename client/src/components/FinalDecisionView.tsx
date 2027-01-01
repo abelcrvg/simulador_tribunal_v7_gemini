@@ -17,6 +17,7 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
   
   const { data: session, refetch } = trpc.session.getById.useQuery({ id: sessionId });
   const generateDecisionMutation = trpc.session.generateFinalDecision.useMutation();
+  const utils = trpc.useUtils();
   const judgeAppealMutation = trpc.appeal.judge.useMutation();
   const appealId = session?.appealId ? Number(session.appealId) : null;
   const proclamarMutation = trpc.message.proclamar.useMutation();
@@ -46,7 +47,9 @@ export default function FinalDecisionView({ sessionId, userRole, isSTF = false }
     if (appealId) {
       setIsGenerating(true);
       try {
-        await judgeAppealMutation.mutateAsync({ appealId });
+        const result: any = await judgeAppealMutation.mutateAsync({ appealId });
+        await utils.message.list.invalidate({ sessionId });
+        if (result.admissao === "aceito") toast.info("O STF aceitou o recurso. Feche esta janela para ver os argumentos e seguir o debate.", { duration: 8000, position: "top-center" });
         await refetch();
       } catch (error: any) {
         toast.error(error.message || "Erro ao colher os votos");

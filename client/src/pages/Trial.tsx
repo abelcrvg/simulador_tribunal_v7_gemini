@@ -55,24 +55,25 @@ function SolicitarVotacaoButton({ sessionId }: { sessionId: number }) {
 }
 
 const APPEAL_LABELS: Record<string, string> = {
-  apelacao: "Apelação", recurso_especial: "Recurso especial", agravo: "Agravo", embargos: "Embargos",
+  apelacao: "Apelação", recurso_especial: "Recurso especial", recurso_extraordinario: "Recurso extraordinário", agravo: "Agravo", embargos: "Embargos",
 };
-const JUDGE_ROLES = ["juiz", "desembargador", "ministro_stj", "testemunha", "perito", "jurado"];
+const JUDGE_ROLES = ["juiz", "desembargador", "ministro_stj", "ministro_stf", "testemunha", "perito", "jurado"];
 
 /** Instância para onde vai o recurso contra a decisão desta sessão. */
 function higherCourt(instancia?: string | null): string | null {
   if (!instancia || instancia === "primeira") return "Tribunal de Justiça";
-  return instancia === "segunda" ? "STJ" : null;
+  return instancia === "segunda" ? "STJ" : instancia === "superior" ? "STF" : null;
 }
 
 function instanceLabel(instancia?: string | null): string {
-  return instancia === "segunda" ? "2ª Instância" : instancia === "superior" ? "3ª Instância (STJ)" : "1ª Instância";
+  return instancia === "segunda" ? "2ª Instância" : instancia === "superior" ? "3ª Instância (STJ)" : instancia === "supremo" ? "Recurso no STF" : "1ª Instância";
 }
 
 // Recorrer da decisão e abrir a instância de cima
 function RecorrerForm({ session }: { session: any }) {
   const [razoes, setRazoes] = useState("");
   const [recorrente, setRecorrente] = useState<"defesa" | "acusacao">("defesa");
+  const noSTF = session.instancia === "superior";
   const escolheLado = JUDGE_ROLES.includes(session.userRole);
   const recorrer = trpc.appeal.create.useMutation({
     onSuccess: data => window.location.assign(`/julgamento/${data.sessionId}`),
@@ -107,16 +108,20 @@ function RecorrerForm({ session }: { session: any }) {
         </div>
       )}
       <div>
-        <label htmlFor="razoes" className="block text-sm font-semibold mb-2">O que está errado na decisão? (opcional)</label>
+        <label htmlFor="razoes" className="block text-sm font-semibold mb-2">
+          {noSTF ? "Qual direito da Constituição foi violado? (opcional)" : "O que está errado na decisão? (opcional)"}
+        </label>
         <Textarea
           id="razoes"
           value={razoes}
           maxLength={5000}
           onChange={e => setRazoes(e.target.value)}
-          placeholder="Ex.: a pena ficou alta demais e o juiz não considerou o laudo."
+          placeholder={noSTF
+            ? "Ex.: a condenação usou uma prova obtida sem ordem judicial."
+            : "Ex.: a pena ficou alta demais e o juiz não considerou o laudo."}
           className="min-h-[120px]"
         />
-        <p className="text-xs text-muted-foreground mt-1">Se deixar em branco, os argumentos são apresentados na sessão.</p>
+        <p className="text-xs text-muted-foreground mt-1">Se deixar em branco, os argumentos são apresentados na sessão.{noSTF && " O STF vota primeiro se aceita o recurso."}</p>
       </div>
       <Button type="submit" className="w-full" disabled={recorrer.isPending}>
         {recorrer.isPending
@@ -238,7 +243,7 @@ function AcordaoView({ sessionId }: { sessionId: number }) {
           <div>
             <div className="text-center py-6 bg-primary/10 rounded-lg mb-4">
               <h3 className="text-3xl font-bold text-primary mb-2">
-                {appeal.decisao === 'manter' && '✅ DECISÃO MANTIDA'}
+                {appeal.admissibilidade === 'recusado' ? '⛔ RECURSO RECUSADO' : appeal.decisao === 'manter' && '✅ DECISÃO MANTIDA'}
                 {appeal.decisao === 'reformar' && '🔄 DECISÃO REFORMADA'}
                 {appeal.decisao === 'anular' && '❌ DECISÃO ANULADA'}
               </h3>
@@ -313,7 +318,7 @@ function RecursoButton({ session, onAppeal }: { session: any; onAppeal: () => vo
       className="w-full h-9 gap-2 text-sm"
       onClick={() => child ? window.location.assign(`/julgamento/${child.id}`) : onAppeal()}
     >
-      <Hammer className="h-4 w-4" /> {child ? `Ir para a ${instanceLabel(child.instancia)}` : `Recorrer ao ${court}`}
+      <Hammer className="h-4 w-4" /> {child ? child.instancia === "supremo" ? "Ir para o STF" : `Ir para a ${instanceLabel(child.instancia)}` : `Recorrer ao ${court}`}
     </Button>
   );
 }
@@ -455,6 +460,7 @@ const roleLabels: Record<string, string> = {
   desembargador: "Desembargador",
   ministro: "Ministro do STF",
   ministro_stj: "Ministro do STJ",
+  ministro_stf: "Ministro do STF",
   procurador_justica: "Procurador de Justiça",
   subprocurador_geral: "Subprocurador-Geral",
   sistema: "Sistema",
@@ -587,6 +593,12 @@ const roleStyles: Record<string, { bg: string; border: string; text: string; bad
     badge: "bg-yellow-200 dark:bg-yellow-800 text-yellow-900 dark:text-yellow-100",
   },
   ministro: {
+    bg: "bg-violet-50 dark:bg-violet-950",
+    border: "border-violet-300 dark:border-violet-700",
+    text: "text-violet-900 dark:text-violet-100",
+    badge: "bg-violet-200 dark:bg-violet-800 text-violet-900 dark:text-violet-100",
+  },
+  ministro_stf: {
     bg: "bg-violet-50 dark:bg-violet-950",
     border: "border-violet-300 dark:border-violet-700",
     text: "text-violet-900 dark:text-violet-100",
@@ -832,6 +844,17 @@ export default function Trial() {
     { enabled: !!sessionId && isAuthenticated }
   );
 
+  // Recurso no STF: antes do mérito, os ministros votam se aceitam o recurso.
+  const atSupreme = session?.instancia === "supremo";
+  const { data: currentAppeal, refetch: refetchAppeal } = trpc.appeal.getById.useQuery(
+    { appealId: Number(session?.appealId || 0) },
+    { enabled: atSupreme }
+  );
+  const votingAdmission = atSupreme && !currentAppeal?.admissibilidade;
+  useEffect(() => {
+    if (atSupreme) void refetchAppeal();
+  }, [messages?.length, atSupreme, refetchAppeal]);
+
   const { data: stfTally, refetch: refetchStfTally } = trpc.message.stfTally.useQuery(
     { sessionId },
     {
@@ -1020,7 +1043,7 @@ export default function Trial() {
                 <span className={`px-2 py-0.5 text-[10px] font-bold text-white rounded-full ${
                   session.instancia === 'terceira' || trial?.area === 'stf_constitucional'
                     ? 'bg-gradient-to-r from-purple-600 to-indigo-600 shadow-sm'
-                    : session.instancia === 'segunda' || session.instancia === 'superior'
+                    : ['segunda', 'superior', 'supremo'].includes(session.instancia)
                     ? 'bg-blue-500'
                     : 'bg-green-600'
                 }`}>
@@ -1811,16 +1834,16 @@ export default function Trial() {
                   </Button>
                 )}
               </div>
-            ) : session.userRole === "desembargador" || session.userRole === "ministro_stj" ? (
+            ) : ["desembargador", "ministro_stj", "ministro_stf"].includes(session.userRole) ? (
               <div className="flex gap-1.5 overflow-x-auto pb-1 text-xs">
-                {(["manter", "reformar", "anular"] as const).map(vote => (
+                {(votingAdmission ? ["aceitar", "recusar"] : ["manter", "reformar", "anular"]).map(vote => (
                   <Button
                     key={vote}
                     type="button"
                     variant="outline"
                     size="sm"
                     className="h-7 text-[11px] px-2.5 py-0 shrink-0"
-                    onClick={() => setMessage(`Voto por ${vote} a decisão.`)}
+                    onClick={() => setMessage(`Voto por ${vote} ${votingAdmission ? "o recurso" : "a decisão"}.`)}
                   >
                     Voto: {vote}
                   </Button>

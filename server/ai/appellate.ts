@@ -1,6 +1,7 @@
 /** Regras das instâncias superiores: quem julga, quem fala e como se conta o voto. */
 
 export type AppealVote = "manter" | "reformar" | "anular";
+export type AdmissionVote = "aceitar" | "recusar";
 export type AppealSide = "defesa" | "acusacao";
 
 export const COURTS = {
@@ -26,18 +27,32 @@ export const COURTS = {
     cargos: ["Relator", "2º julgador", "3º julgador", "4º julgador", "5º julgador"],
     foco: "Só se discute a interpretação da lei federal. As provas NÃO são reexaminadas.",
   },
+  supremo: {
+    nome: "Supremo Tribunal Federal (STF)",
+    ordem: "Última instância",
+    tipo: "recurso_extraordinario",
+    recurso: "recurso extraordinário",
+    juizRole: "ministro_stf",
+    mpRole: "subprocurador_geral",
+    titulo: "Min.",
+    cargos: ["Relator", "Presidente", ...Array.from({ length: 9 }, (_, i) => `${i + 3}º ministro`)],
+    foco: "Só se discute violação da Constituição. As provas NÃO são reexaminadas, e o tema precisa importar para além deste caso (repercussão geral).",
+  },
 } as const;
+
+/** A Constituição (art. 102, § 3º) exige dois terços dos 11 ministros para recusar. */
+export const STF_REFUSAL_VOTES = 8;
 
 export type Court = (typeof COURTS)[keyof typeof COURTS];
 
 export function courtOf(instancia?: string | null): Court | null {
-  return instancia === "segunda" || instancia === "superior" ? COURTS[instancia] : null;
+  return instancia === "segunda" || instancia === "superior" || instancia === "supremo" ? COURTS[instancia] : null;
 }
 
 /** Para onde vai um recurso contra a decisão desta instância. */
 export function nextInstance(instancia?: string | null): keyof typeof COURTS | null {
   if (!instancia || instancia === "primeira") return "segunda";
-  return instancia === "segunda" ? "superior" : null;
+  return instancia === "segunda" ? "superior" : instancia === "superior" ? "supremo" : null;
 }
 
 const DEFENSE = ["advogado_defesa", "defensor_publico", "reu"];
@@ -56,7 +71,7 @@ export function sideLabel(side: AppealSide, area?: string | null): string {
   return side === "defesa" ? "a defesa" : isCriminalArea(area) ? "a acusação" : "a parte autora";
 }
 
-export const isAppellateJudge = (role?: string | null) => role === "desembargador" || role === "ministro_stj";
+export const isAppellateJudge = (role?: string | null) => ["desembargador", "ministro_stj", "ministro_stf"].includes(role ?? "");
 
 /** Nomes prontos: a nova instância abre na hora, sem gastar chamada de IA. */
 export const JUDGE_POOL = [
@@ -70,10 +85,21 @@ export const JUDGE_POOL = [
   ["Helena Drummond", "Questionadora, gosta de testar os dois lados."],
   ["Caio Bittencourt", "Técnico, separa bem questão de fato e de direito."],
   ["Vera Montenegro", "Independente, diverge com frequência."],
+  ["Augusto Valadares", "Formalista, exige que o recurso cumpra todos os requisitos."],
+  ["Beatriz Lacerda", "Defensora firme dos direitos fundamentais."],
+  ["Heitor Magalhães", "Cauteloso, evita mudar o que já foi decidido três vezes."],
+  ["Isabel Queiroz", "Didática, explica o voto com exemplos simples."],
+  ["Joaquim Pestana", "Econômico nas palavras e duro com teses vagas."],
+  ["Letícia Aragão", "Atenta ao efeito da decisão em casos parecidos."],
+  ["Nelson Guimarães", "Experiente, compara o caso com a tradição do tribunal."],
+  ["Olga Sampaio", "Sensível à situação das pessoas envolvidas."],
+  ["Renato Figueira", "Cético, procura contradições nos argumentos."],
+  ["Silvia Bastos", "Pragmática, prefere soluções fáceis de cumprir."],
 ] as const;
 
 type Person = { name: string; role: string; isUser?: boolean | null; description?: string | null };
-export type HearingStep = { person: Person; task: string; invite: string };
+/** `debate`: comentário dos julgadores; no STF só acontece se o recurso for aceito. */
+export type HearingStep = { person: Person; task: string; invite: string; debate?: boolean };
 
 /** Ordem da sessão: relatório, quem recorreu, quem se defende e os julgadores. */
 export function hearingSteps(people: Person[], recorrente: AppealSide): HearingStep[] {
@@ -112,6 +138,7 @@ export function hearingSteps(people: Person[], recorrente: AppealSide): HearingS
       person,
       task: "Comente o ponto que mais pesa para você, ou aponte uma fraqueza em um dos argumentos. Não dê o voto final ainda.",
       invite: "É a sua vez: comente o recurso com os colegas.",
+      debate: true,
     });
   }
   return steps;
@@ -133,6 +160,15 @@ export function parseAppealVote(text: string): AppealVote | null {
   if (/manter|manuten|mantenho|neg(?:o|ar|ando) (?:o )?provimento|desprov/.test(vote) || change.test(vote)) return "manter";
   if (/anul/.test(vote)) return "anular";
   return /reform|(?:dar|dou|dando) (?:parcial )?provimento|prover|provejo/.test(vote) ? "reformar" : null;
+}
+
+/** Voto do usuário sobre aceitar ou não o recurso no STF. */
+export function parseAdmissionVote(text: string): AdmissionVote | null {
+  const plain = text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const vote = plain.match(/\bvoto\b[^.!?\n]{0,80}/)?.[0];
+  if (!vote) return null;
+  if (/recus|rejei|inadmi|\b(?:nao|contra)\b.{0,20}(?:aceit|admi|conhec)|negar seguimento/.test(vote)) return "recusar";
+  return /aceit|admi|conhec/.test(vote) ? "aceitar" : null;
 }
 
 /** Empate mantém a decisão. Reformar e anular somam contra ela. */
